@@ -64,3 +64,4 @@ NEW_FEATURES.md
 scrape_gitlab_ci.mjs
 
 .gogatoz.yaml
+*.json
