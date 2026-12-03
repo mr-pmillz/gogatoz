@@ -6,7 +6,7 @@ import (
 	"os"
 	"strings"
 
-	"gorm.io/driver/sqlite"
+	sqlite "github.com/ncruces/go-sqlite3/gormlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -42,9 +42,6 @@ func Open(dbPath string) (*Store, error) {
 	if _, err := sqlDB.Exec("PRAGMA journal_mode=WAL"); err != nil {
 		return nil, fmt.Errorf("wal mode: %w", err)
 	}
-	if err := secureSQLiteFiles(dbPath); err != nil {
-		return nil, err
-	}
 
 	if err := db.AutoMigrate(
 		&ScanSession{},
@@ -63,6 +60,9 @@ func Open(dbPath string) (*Store, error) {
 		&KeyPair{},
 	); err != nil {
 		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	if err := secureSQLiteFiles(dbPath); err != nil {
+		return nil, err
 	}
 	opened = true
 	return &Store{db: db}, nil

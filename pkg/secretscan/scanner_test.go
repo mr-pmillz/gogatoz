@@ -218,3 +218,31 @@ func TestDiscoverRepos_integration(t *testing.T) {
 		t.Errorf("found %d repos, want 3", len(repos))
 	}
 }
+
+// TestNormalizeCloneDepth distinguishes an omitted depth from an explicit full-history request.
+func TestNormalizeCloneDepth(t *testing.T) {
+	tests := []struct {
+		name        string
+		depth       int
+		fullHistory bool
+		want        int
+		wantErr     bool
+	}{
+		{name: "omitted uses shallow default", want: 1},
+		{name: "explicit depth", depth: 12, want: 12},
+		{name: "explicit full history", fullHistory: true, want: 0},
+		{name: "full history and depth conflict", depth: 1, fullHistory: true, wantErr: true},
+		{name: "negative depth refused", depth: -1, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := normalizeCloneDepth(tt.depth, tt.fullHistory)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("normalizeCloneDepth() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if got != tt.want {
+				t.Errorf("normalizeCloneDepth() = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}

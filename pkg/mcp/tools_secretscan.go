@@ -35,7 +35,7 @@ type secretScanInput struct {
 	Scanners     string `json:"scanners"       jsonschema:"Scanners: trufflehog,gitleaks,titus or auto (default: auto)"`
 	Concurrency  int    `json:"concurrency"    jsonschema:"Concurrent scanning workers (default 4)"`
 	DiscardRepos bool   `json:"discard_repos"  jsonschema:"Remove repos after scanning to save disk space"`
-	CloneDepth   int    `json:"clone_depth"    jsonschema:"Git clone depth (default 1, 0=full history)"`
+	CloneDepth   *int   `json:"clone_depth,omitempty" jsonschema:"Git clone depth (default 1, 0=full history)"`
 	OutputDir    string `json:"output_dir"     jsonschema:"Directory for cloned repos (default: temp dir)"`
 	Redact       bool   `json:"redact"         jsonschema:"Redact secret values in results"`
 }
@@ -99,11 +99,18 @@ func (s *Server) handleSecretScan(
 		}
 	}
 
+	cloneDepth := 0
+	fullHistory := false
+	if input.CloneDepth != nil {
+		cloneDepth = *input.CloneDepth
+		fullHistory = cloneDepth == 0
+	}
 	opts := secretscan.Options{
 		OutputDir:    outputDir,
 		Scanners:     input.Scanners,
 		Concurrency:  input.Concurrency,
-		CloneDepth:   input.CloneDepth,
+		CloneDepth:   cloneDepth,
+		FullHistory:  fullHistory,
 		DiscardRepos: input.DiscardRepos,
 		Redact:       input.Redact,
 		Query:        input.Query,

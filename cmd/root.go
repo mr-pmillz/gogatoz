@@ -19,6 +19,7 @@ import (
 var (
 	gitlabURL  string
 	token      string
+	tokenFile  string
 	outputJSON bool
 	verbose    bool
 	cfgFile    string
@@ -86,7 +87,11 @@ var rootCmd = &cobra.Command{
 		}
 		// After config is loaded and flags/env are bound, read effective values
 		gitlabURL = viper.GetString("gitlab-url")
-		token = viper.GetString("token")
+		loadedToken, err := resolveCredentialValue("token", viper.GetString("token-file"), viper.GetString("token"))
+		if err != nil {
+			return err
+		}
+		token = loadedToken
 		outputJSON = viper.GetBool("json")
 		verbose = viper.GetBool("verbose")
 		rateRPS = viper.GetFloat64("rate-rps")
@@ -162,6 +167,7 @@ func init() {
 	// Global flags
 	rootCmd.PersistentFlags().StringVar(&gitlabURL, "gitlab-url", "https://gitlab.com", "Base URL of GitLab instance")
 	rootCmd.PersistentFlags().StringVar(&token, "token", "", "GitLab Personal Access Token (or set GITLAB_TOKEN)")
+	rootCmd.PersistentFlags().StringVar(&tokenFile, "token-file", "", "Path to a 0400/0600 file containing the GitLab Personal Access Token")
 	rootCmd.PersistentFlags().BoolVar(&outputJSON, "json", false, "Output JSON instead of text")
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "Verbose logging")
 	rootCmd.PersistentFlags().StringVar(&cfgFile, "config", envOr("GOGATOZ_CONFIG", ""), "Path to config file (YAML/TOML/JSON). If not set, tries ./.gogatoz.yaml if present.")
@@ -196,6 +202,7 @@ func init() {
 	// Bind flags and environment to viper keys for precedence: flags > env > config
 	_ = viper.BindPFlag("gitlab-url", rootCmd.PersistentFlags().Lookup("gitlab-url"))
 	_ = viper.BindPFlag("token", rootCmd.PersistentFlags().Lookup("token"))
+	_ = viper.BindPFlag("token-file", rootCmd.PersistentFlags().Lookup("token-file"))
 	_ = viper.BindPFlag("json", rootCmd.PersistentFlags().Lookup("json"))
 	_ = viper.BindPFlag("verbose", rootCmd.PersistentFlags().Lookup("verbose"))
 	_ = viper.BindPFlag("config", rootCmd.PersistentFlags().Lookup("config"))
@@ -221,6 +228,7 @@ func init() {
 	// Environment bindings for global keys
 	_ = viper.BindEnv("gitlab-url", "GITLAB_URL")
 	_ = viper.BindEnv("token", "GITLAB_TOKEN")
+	_ = viper.BindEnv("token-file", "GOGATOZ_TOKEN_FILE")
 	_ = viper.BindEnv("config", "GOGATOZ_CONFIG")
 	_ = viper.BindEnv("rate-rps", "GOGATOZ_RATE_RPS")
 	_ = viper.BindEnv("rate-burst", "GOGATOZ_RATE_BURST")

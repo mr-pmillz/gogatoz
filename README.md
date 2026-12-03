@@ -78,6 +78,8 @@ gogatoz search -q "runner" --format jsonl \
 
 For self-hosted GitLab instances, set `--gitlab-url` or `export GITLAB_URL=https://gitlab.internal`. Use `--insecure-skip-tls-verify` or `--ca-cert /path/to/ca.pem` for custom TLS.
 
+To keep the PAT out of process arguments and environment variables, place it alone in a `0400` or `0600` regular file and pass `--token-file /run/secrets/gitlab-token` (or set `GOGATOZ_TOKEN_FILE` to that path). Direct token input and `--token-file` are mutually exclusive. BloodHound-CE similarly accepts `--token-id-file` and `--token-key-file`.
+
 ## Commands
 
 ### search
@@ -315,7 +317,7 @@ gogatoz secretscan --scan-dir ./existing-repos --redact
 gogatoz secretscan --query "ci" -o ./repos --no-token --visibility public
 ```
 
-Supported scanners (must be on PATH): TruffleHog, Gitleaks, Titus. Use `--scanners auto` (default) to detect all available.
+Supported scanners (must be on PATH): TruffleHog, Gitleaks, Titus. Use `--scanners auto` (default) to detect all available. The container images include Git, Gitleaks, and TruffleHog. Authenticated clones pass the token through a short-lived private Git credential helper rather than a credentialed URL in process arguments; `--clone-depth 0` performs a full-history clone.
 
 ### Bloodhound
 
@@ -523,6 +525,7 @@ include-depth: 3
 | Variable                         | Description                                                                  | Default                             |
 |----------------------------------|------------------------------------------------------------------------------|-------------------------------------|
 | `GITLAB_TOKEN`                   | GitLab PAT (scopes: `api`, `read_repository`; `write_repository` for attack) | --                                  |
+| `GOGATOZ_TOKEN_FILE`             | Private file containing the GitLab PAT (`--token-file`)                      | --                                  |
 | `GITLAB_URL`                     | GitLab instance URL                                                          | `https://gitlab.com`                |
 | `GOGATOZ_CONFIG`                 | Config file path                                                             | --                                  |
 | `GOGATOZ_DB`                     | SQLite database path                                                         | `~/.local/share/gogatoz/results.db` |
@@ -538,6 +541,8 @@ include-depth: 3
 | `GOGATOZ_BH_URL`                 | BloodHound-CE instance URL                                                   | --                                  |
 | `GOGATOZ_BH_TOKEN_ID`            | BloodHound-CE API token ID                                                   | --                                  |
 | `GOGATOZ_BH_TOKEN_KEY`           | BloodHound-CE API token key                                                  | --                                  |
+| `GOGATOZ_BH_TOKEN_ID_FILE`       | Private file containing the BloodHound-CE token ID (`--token-id-file`)       | --                                  |
+| `GOGATOZ_BH_TOKEN_KEY_FILE`      | Private file containing the BloodHound-CE token key (`--token-key-file`)     | --                                  |
 | `APPRISE_URL`                    | Apprise API URL for notify                                                   | --                                  |
 | `DISCORD_WEBHOOK`                | Discord webhook URL for notify                                               | --                                  |
 | `GOGATOZ_HTTP_MAX_IDLE`          | HTTP MaxIdleConns                                                            | --                                  |

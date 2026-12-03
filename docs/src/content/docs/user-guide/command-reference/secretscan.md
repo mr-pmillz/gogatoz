@@ -18,7 +18,7 @@ export GITLAB_TOKEN=glpat_xxx
 export GITLAB_URL=https://gitlab.com   # optional, defaults to https://gitlab.com
 ```
 
-You can also pass --token and --gitlab-url flags explicitly, or use `--no-token` for public projects.
+You can also pass --token and --gitlab-url flags explicitly, or use `--no-token` for public projects. To avoid putting the token in argv or environment variables, use `--token-file /run/secrets/gitlab-token` with a `0400`/`0600` regular file. Authenticated clones invoke Git with a short-lived private credential helper, never a token-bearing URL in process arguments. The provided images include Git, Gitleaks, and TruffleHog.
 
 ## Options
 

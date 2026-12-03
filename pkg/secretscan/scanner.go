@@ -15,10 +15,12 @@ import (
 
 // Options controls secretscan behavior.
 type Options struct {
-	OutputDir    string
-	Scanners     string // "auto" or comma-separated
-	Concurrency  int
-	CloneDepth   int
+	OutputDir   string
+	Scanners    string // "auto" or comma-separated
+	Concurrency int
+	CloneDepth  int
+	// FullHistory requests all commits; it conflicts with a positive CloneDepth.
+	FullHistory  bool
 	DiscardRepos bool
 	Redact       bool
 
@@ -47,15 +49,32 @@ type projectInfo struct {
 	HTTPURLToRepo     string
 }
 
+// normalizeCloneDepth applies the library's shallow default without erasing an
+// explicitly requested full-history clone.
+func normalizeCloneDepth(depth int, fullHistory bool) (int, error) {
+	if depth < 0 || (fullHistory && depth > 0) {
+		return 0, fmt.Errorf("full-history clone cannot be combined with a positive depth")
+	}
+	if fullHistory {
+		return 0, nil
+	}
+	if depth == 0 {
+		return 1, nil
+	}
+	return depth, nil
+}
+
 // Run discovers GitLab projects, clones them, scans for secrets, and returns results.
 // If opts.ScanDir is set, it skips discovery and cloning, scanning existing repos instead.
 func Run(ctx context.Context, cl *gitlabx.Client, token string, opts Options) ([]ScanResult, error) {
 	if opts.Concurrency <= 0 {
 		opts.Concurrency = 4
 	}
-	if opts.CloneDepth <= 0 {
-		opts.CloneDepth = 1
+	depth, err := normalizeCloneDepth(opts.CloneDepth, opts.FullHistory)
+	if err != nil {
+		return nil, err
 	}
+	opts.CloneDepth = depth
 
 	scanners, err := ParseScanners(opts.Scanners)
 	if err != nil {

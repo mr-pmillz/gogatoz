@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -24,47 +25,6 @@ func TestCloneDestPath(t *testing.T) {
 			got := CloneDestPath(tt.outputDir, tt.path)
 			if got != tt.want {
 				t.Errorf("CloneDestPath(%q, %q) = %q, want %q", tt.outputDir, tt.path, got, tt.want)
-			}
-		})
-	}
-}
-
-//nolint:gosec // test credentials are intentional
-func TestInjectTokenIntoURL(t *testing.T) {
-	tests := []struct {
-		name    string
-		url     string
-		token   string
-		want    string
-		wantErr bool
-	}{
-		{
-			name:  "basic",
-			url:   "https://gitlab.com/group/project.git",
-			token: "glpat-abc123",
-			want:  "https://oauth2:glpat-abc123@gitlab.com/group/project.git",
-		},
-		{
-			name:  "with_port",
-			url:   "https://gitlab.local:8443/org/repo.git",
-			token: "mytoken",
-			want:  "https://oauth2:mytoken@gitlab.local:8443/org/repo.git",
-		},
-		{
-			name:  "existing_user",
-			url:   "https://olduser@gitlab.com/group/project.git",
-			token: "newtoken",
-			want:  "https://oauth2:newtoken@gitlab.com/group/project.git",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := injectTokenIntoURL(tt.url, tt.token)
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("injectTokenIntoURL() error = %v, wantErr %v", err, tt.wantErr)
-			}
-			if got != tt.want {
-				t.Errorf("injectTokenIntoURL() = %q, want %q", got, tt.want)
 			}
 		})
 	}
@@ -130,5 +90,82 @@ func TestCloneProject_badURL(t *testing.T) {
 	err := CloneProject(ctx, "file:///nonexistent/path/repo.git", "", dest, 1)
 	if err == nil {
 		t.Fatal("expected error for invalid clone URL")
+	}
+}
+
+// TestCloneProjectUsesPrivateCredentialHelper proves that the token never reaches Git argv.
+func TestCloneProjectUsesPrivateCredentialHelper(t *testing.T) {
+	dir := t.TempDir()
+	argsPath := filepath.Join(dir, "git-args")
+	credentialsPath := filepath.Join(dir, "git-credentials")
+	fakeGit := "#!/bin/sh\n" +
+		"printf '%s\\n' \"$@\" > " + argsPath + "\n" +
+		"helper=\n" +
+		"for arg in \"$@\"; do case \"$arg\" in credential.helper=*) helper=${arg#credential.helper=};; esac; done\n" +
+		"test -n \"$helper\"\n" +
+		"printf 'protocol=https\\nhost=gitlab.local\\n\\n' | \"$helper\" get > " + credentialsPath + "\n"
+	gitPath := filepath.Join(dir, "git")
+	if err := os.WriteFile(gitPath, []byte(fakeGit), 0o700); err != nil {
+		t.Fatalf("write fake git: %v", err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	const token = "synthetic-clone-token"
+	const repoURL = "https://gitlab.local/group/project.git"
+	dest := filepath.Join(dir, "repo")
+	if err := CloneProject(t.Context(), repoURL, token, dest, 0); err != nil {
+		t.Fatalf("CloneProject() error = %v", err)
+	}
+
+	argsBytes, err := os.ReadFile(argsPath)
+	if err != nil {
+		t.Fatalf("read fake Git argv: %v", err)
+	}
+	args := string(argsBytes)
+	if strings.Contains(args, token) || strings.Contains(args, "oauth2") {
+		t.Errorf("Git argv contains credential material: %q", args)
+	}
+	if strings.Contains(args, "--depth") {
+		t.Errorf("full-history clone unexpectedly has a depth limit: %q", args)
+	}
+	if !strings.Contains(args, repoURL) {
+		t.Errorf("Git argv is missing the plain repository URL: %q", args)
+	}
+
+	credentials, err := os.ReadFile(credentialsPath)
+	if err != nil {
+		t.Fatalf("read helper response: %v", err)
+	}
+	if string(credentials) != "username=oauth2\npassword="+token+"\n" {
+		t.Errorf("unexpected helper response: %q", credentials)
+	}
+	var helper string
+	for _, arg := range strings.Split(args, "\n") {
+		if value, found := strings.CutPrefix(arg, "credential.helper="); found {
+			helper = value
+		}
+	}
+	if helper == "" {
+		t.Fatalf("Git argv has no credential helper: %q", args)
+	}
+	if _, err := os.Stat(filepath.Dir(helper)); !os.IsNotExist(err) { //nolint:gosec // helper is the exact path emitted by the helper contract under test
+		t.Errorf("private helper directory was not removed: %v", err)
+	}
+}
+
+// TestCloneProjectRejectsMultilineToken prevents credential-response injection.
+func TestCloneProjectRejectsMultilineToken(t *testing.T) {
+	dir := t.TempDir()
+	calledPath := filepath.Join(dir, "git-called")
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\nprintf called > "+calledPath+"\n"), 0o700); err != nil {
+		t.Fatalf("write fake git: %v", err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	err := CloneProject(t.Context(), "https://gitlab.local/group/project.git", "first\nusername=other", filepath.Join(dir, "repo"), 1)
+	if err == nil {
+		t.Fatal("CloneProject() accepted a multiline credential")
+	}
+	if _, statErr := os.Stat(calledPath); !os.IsNotExist(statErr) {
+		t.Errorf("Git ran despite the invalid credential: %v", statErr)
 	}
 }

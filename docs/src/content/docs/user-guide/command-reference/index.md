@@ -21,6 +21,7 @@ These options are available across all commands (flags override env which overri
 
 - `--gitlab-url` string: Base URL of GitLab instance (default: https://gitlab.com)
 - `--token` string: GitLab Personal Access Token (or env GITLAB_TOKEN)
+- `--token-file` string: `0400`/`0600` regular file containing the GitLab token (or env GOGATOZ_TOKEN_FILE); mutually exclusive with direct token input
 - `--json`: Output JSON instead of text (where supported)
 - `--verbose`, `-v`: Verbose logging
 - Reliability and HTTP tuning:

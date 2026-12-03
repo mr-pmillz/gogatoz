@@ -18,24 +18,37 @@ func CloneDestPath(outputDir, pathWithNamespace string) string {
 	return filepath.Join(outputDir, filepath.FromSlash(pathWithNamespace))
 }
 
-// CloneProject shallow-clones a GitLab repository into destPath.
-// If token is non-empty, it is injected into the HTTPS URL for authentication.
-// depth controls the clone depth; 0 means full history.
+// CloneProject clones a GitLab repository into destPath without exposing token
+// in Git's process arguments. Authenticated clones use a short-lived private
+// credential helper; depth 0 requests full history.
 func CloneProject(ctx context.Context, httpURL, token, destPath string, depth int) error {
 	cloneURL := httpURL
+	args := make([]string, 0, 8)
 	if token != "" {
-		u, err := injectTokenIntoURL(httpURL, token)
-		if err != nil {
-			return fmt.Errorf("inject token: %w", err)
+		if strings.ContainsAny(token, "\x00\r\n") {
+			return fmt.Errorf("GitLab token must be one line")
 		}
-		cloneURL = u
+		u, err := url.Parse(httpURL)
+		if err != nil {
+			return fmt.Errorf("parse clone URL: %w", err)
+		}
+		// Any pre-existing URL identity is replaced by the helper, matching the
+		// previous behavior without putting either credential in process argv.
+		u.User = nil
+		cloneURL = u.String()
+		helper, cleanup, err := privateGitCredentialHelper(token)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		args = append(args, "-c", helper)
 	}
 
 	if err := os.MkdirAll(filepath.Dir(destPath), 0o750); err != nil {
 		return fmt.Errorf("create parent dir: %w", err)
 	}
 
-	args := []string{"clone", "--quiet"}
+	args = append(args, "clone", "--quiet")
 	if depth > 0 {
 		args = append(args, "--depth", strconv.Itoa(depth))
 	}
@@ -51,17 +64,35 @@ func CloneProject(ctx context.Context, httpURL, token, destPath string, depth in
 	return nil
 }
 
-// injectTokenIntoURL inserts oauth2:token credentials into an HTTPS URL.
-// Example: https://gitlab.com/group/project.git →
-//
-//	https://oauth2:TOKEN@gitlab.com/group/project.git
-func injectTokenIntoURL(rawURL, token string) (string, error) {
-	u, err := url.Parse(rawURL)
+// privateGitCredentialHelper stages a 0700 helper directory and 0600 token file.
+// Its argv-safe helper reads the token only when Git asks for credentials.
+func privateGitCredentialHelper(token string) (string, func(), error) {
+	dir, err := os.MkdirTemp("", "gogatoz-git-credential-")
 	if err != nil {
-		return "", fmt.Errorf("parse url: %w", err)
+		return "", nil, fmt.Errorf("create private Git credential directory: %w", err)
 	}
-	u.User = url.UserPassword("oauth2", token)
-	return u.String(), nil
+	cleanup := func() { _ = os.RemoveAll(dir) }
+	fail := func(cause error) (string, func(), error) {
+		cleanup()
+		return "", nil, cause
+	}
+	if err := os.WriteFile(filepath.Join(dir, "token"), []byte(token), 0o600); err != nil {
+		return fail(fmt.Errorf("write private Git credential: %w", err))
+	}
+	const helperScript = `#!/bin/sh
+if [ "${1:-}" != "get" ]; then
+    exit 0
+fi
+cat >/dev/null
+printf 'username=oauth2\npassword='
+cat "$(dirname "$0")/token"
+printf '\n'
+`
+	helperPath := filepath.Join(dir, "credential-helper")
+	if err := os.WriteFile(helperPath, []byte(helperScript), 0o700); err != nil {
+		return fail(fmt.Errorf("write private Git credential helper: %w", err))
+	}
+	return "credential.helper=" + helperPath, cleanup, nil
 }
 
 // DiscoverRepos walks a directory tree and returns paths to directories

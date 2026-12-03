@@ -3,7 +3,7 @@ package drift
 import (
 	"testing"
 
-	"gorm.io/driver/sqlite"
+	sqlite "github.com/ncruces/go-sqlite3/gormlite"
 	"gorm.io/gorm"
 )
 

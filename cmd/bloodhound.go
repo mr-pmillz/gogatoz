@@ -16,9 +16,11 @@ import (
 )
 
 var (
-	bhURL      string
-	bhTokenID  string
-	bhTokenKey string
+	bhURL          string
+	bhTokenID      string
+	bhTokenKey     string
+	bhTokenIDFile  string
+	bhTokenKeyFile string
 )
 
 var bloodhoundCmd = &cobra.Command{
@@ -42,8 +44,15 @@ Examples:
   gogatoz bloodhound queries`,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 		bhURL = viper.GetString("bh-url")
-		bhTokenID = viper.GetString("bh-token-id")
-		bhTokenKey = viper.GetString("bh-token-key")
+		var err error
+		bhTokenID, err = resolveCredentialValue("token-id", viper.GetString("bh-token-id-file"), viper.GetString("bh-token-id"))
+		if err != nil {
+			return err
+		}
+		bhTokenKey, err = resolveCredentialValue("token-key", viper.GetString("bh-token-key-file"), viper.GetString("bh-token-key"))
+		if err != nil {
+			return err
+		}
 
 		if !noDB {
 			dbPath = strings.TrimSpace(viper.GetString("db"))
@@ -374,9 +383,15 @@ func init() {
 	bloodhoundCmd.PersistentFlags().StringVar(&bhURL, "url", "", "BloodHound-CE instance URL (env: GOGATOZ_BH_URL)")
 	bloodhoundCmd.PersistentFlags().StringVar(&bhTokenID, "token-id", "", "BloodHound-CE API token ID (env: GOGATOZ_BH_TOKEN_ID)")
 	bloodhoundCmd.PersistentFlags().StringVar(&bhTokenKey, "token-key", "", "BloodHound-CE API token key (env: GOGATOZ_BH_TOKEN_KEY)")
+	bloodhoundCmd.PersistentFlags().StringVar(&bhTokenIDFile, "token-id-file", "", "Path to a 0400/0600 file containing the BloodHound-CE API token ID")
+	bloodhoundCmd.PersistentFlags().StringVar(&bhTokenKeyFile, "token-key-file", "", "Path to a 0400/0600 file containing the BloodHound-CE API token key")
 	_ = viper.BindEnv("bh-url", "GOGATOZ_BH_URL")
 	_ = viper.BindEnv("bh-token-id", "GOGATOZ_BH_TOKEN_ID")
 	_ = viper.BindEnv("bh-token-key", "GOGATOZ_BH_TOKEN_KEY")
+	_ = viper.BindPFlag("bh-token-id-file", bloodhoundCmd.PersistentFlags().Lookup("token-id-file"))
+	_ = viper.BindPFlag("bh-token-key-file", bloodhoundCmd.PersistentFlags().Lookup("token-key-file"))
+	_ = viper.BindEnv("bh-token-id-file", "GOGATOZ_BH_TOKEN_ID_FILE")
+	_ = viper.BindEnv("bh-token-key-file", "GOGATOZ_BH_TOKEN_KEY_FILE")
 
 	// Export subcommand
 	bhExportCmd.Flags().UintVar(&bhExportSession, "session", 0, "Session ID to export from database")
