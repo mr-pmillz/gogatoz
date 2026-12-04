@@ -442,14 +442,14 @@ gogatoz query sessions --format json        # JSON output
 
 ### parse
 
-Transform and deduplicate GoGatoZ output locally (no GitLab token required).
+Transform and deduplicate GoGatoZ JSON arrays or JSONL output locally (no GitLab token required). Exact positive 64-bit project IDs are preserved without floating-point rounding. Input is bounded when read from retained results; materialization for report/BloodHound input accepts at most 100,000 enumerated records and fails rather than truncating a larger input.
 
 ```bash
 # Dedup search results before enumerate
 gogatoz search -q "vuln" --format jsonl | gogatoz parse dedup | gogatoz enumerate --input -
 
 # Dedup a file
-gogatoz parse dedup --input all-search.jsonl --output targets.jsonl
+gogatoz parse dedup --input all-search.json --output targets.jsonl  # JSON array
 ```
 
 ### api-server

@@ -32,8 +32,13 @@ COPY entrypoint.sh /entrypoint.sh
 COPY $TARGETPLATFORM/gogatoz /usr/local/bin/gogatoz
 COPY --from=tools /out/tools/gitleaks /usr/local/bin/gitleaks
 COPY --from=trufflehog /out/trufflehog /usr/local/bin/trufflehog
-RUN chmod +x /entrypoint.sh /usr/local/bin/gogatoz
+RUN chmod +x /entrypoint.sh /usr/local/bin/gogatoz /usr/local/bin/gitleaks /usr/local/bin/trufflehog && \
+    adduser -D -u 10001 gogatoz && \
+    mkdir -p /home/gogatoz /work && chown -R 10001:10001 /home/gogatoz /work
+ENV HOME=/home/gogatoz
 
+USER 10001
+WORKDIR /work
 ENTRYPOINT ["/sbin/tini", "--", "/entrypoint.sh"]
 # Let the entrypoint choose CLI help or the CI shell instead of inheriting sh.
 CMD []

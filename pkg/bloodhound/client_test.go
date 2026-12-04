@@ -3,6 +3,7 @@ package bloodhound
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -167,4 +168,53 @@ func TestClientRetryOn5xx(t *testing.T) {
 	if attempts != 3 {
 		t.Errorf("expected 3 attempts, got %d", attempts)
 	}
+}
+
+// roundTripFunc adapts a test function into an HTTP transport.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+// RoundTrip executes the synthetic test transport without using an external network.
+func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
+	return f(request)
+}
+
+// TestClientDisableRetriesMakesOneMutationAttempt verifies 429, 5xx and transport failures cannot replay a guarded request.
+func TestClientDisableRetriesMakesOneMutationAttempt(t *testing.T) {
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			attempts := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				attempts++
+				w.WriteHeader(status)
+			}))
+			defer server.Close()
+
+			client := NewClient(server.URL, &BearerAuth{Token: "fixture"})
+			client.DisableRetries = true
+			client.RetryDelay = time.Millisecond
+			if err := client.UploadSchema(context.Background()); err == nil {
+				t.Fatal("UploadSchema() error = nil, want bounded status failure")
+			}
+			if attempts != 1 {
+				t.Fatalf("UploadSchema() attempts = %d, want exactly 1", attempts)
+			}
+		})
+	}
+
+	t.Run("transport error", func(t *testing.T) {
+		attempts := 0
+		client := NewClient("https://bloodhound.invalid", &BearerAuth{Token: "fixture"})
+		client.DisableRetries = true
+		client.RetryDelay = time.Millisecond
+		client.HTTPClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			attempts++
+			return nil, errors.New("synthetic transport failure")
+		})}
+		if err := client.UploadSchema(context.Background()); err == nil {
+			t.Fatal("UploadSchema() error = nil, want transport failure")
+		}
+		if attempts != 1 {
+			t.Fatalf("UploadSchema() transport attempts = %d, want exactly 1", attempts)
+		}
+	})
 }

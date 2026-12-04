@@ -32,9 +32,13 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go -C /src/trufflehog build 
 FROM alpine:3.24@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
 ARG TARGETOS
 ARG TARGETARCH
-RUN apk add --no-cache git openssl ca-certificates && adduser -D -u 10001 gogatoz
+RUN apk add --no-cache git openssl ca-certificates curl && \
+    adduser -D -u 10001 gogatoz && \
+    mkdir -p /home/gogatoz /work && chown -R 10001:10001 /home/gogatoz /work
+ENV HOME=/home/gogatoz
 COPY --from=builder /out/gogatoz /usr/local/bin/gogatoz
 COPY --from=builder /out/tools/gitleaks /usr/local/bin/gitleaks
 COPY --from=trufflehog /out/trufflehog /usr/local/bin/trufflehog
 USER 10001
+WORKDIR /work
 ENTRYPOINT ["/usr/local/bin/gogatoz"]

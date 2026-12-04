@@ -58,6 +58,8 @@ func Open(dbPath string) (*Store, error) {
 		&GraphNode{},
 		&GraphEdge{},
 		&KeyPair{},
+		&BloodHoundUploadReceipt{},
+		&BloodHoundQueryReceipt{},
 	); err != nil {
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
