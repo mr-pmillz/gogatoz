@@ -33,7 +33,11 @@ type Client struct {
 	Auth       Authenticator
 	HTTPClient *http.Client
 	MaxRetries int
-	RetryDelay time.Duration
+	// DisableRetries bounds mutating requests to one attempt when admitted under a fenced lifecycle.
+	DisableRetries bool
+	// AttemptFences durably excludes receiver-aware mutation replay across clients and process restarts.
+	AttemptFences AttemptFenceStore
+	RetryDelay    time.Duration
 }
 
 // NewClient creates a Client for the given BloodHound CE instance.
@@ -264,7 +268,9 @@ func (c *Client) ListSavedQueries(ctx context.Context) ([]SavedQuery, error) {
 func (c *Client) doRequest(ctx context.Context, method, path string, body []byte, contentType string) (*http.Response, error) {
 	url := c.BaseURL + path
 	maxRetries := c.MaxRetries
-	if maxRetries <= 0 {
+	if c.DisableRetries {
+		maxRetries = 0
+	} else if maxRetries <= 0 {
 		maxRetries = defaultMaxRetries
 	}
 	delay := c.RetryDelay

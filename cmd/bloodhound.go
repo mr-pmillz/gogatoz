@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -16,9 +17,12 @@ import (
 )
 
 var (
-	bhURL      string
-	bhTokenID  string
-	bhTokenKey string
+	bhURL                 string
+	bhTokenID             string
+	bhTokenKey            string
+	bhTokenIDFile         string
+	bhTokenKeyFile        string
+	bhReceiverOperationID string
 )
 
 var bloodhoundCmd = &cobra.Command{
@@ -42,17 +46,26 @@ Examples:
   gogatoz bloodhound queries`,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 		bhURL = viper.GetString("bh-url")
-		bhTokenID = viper.GetString("bh-token-id")
-		bhTokenKey = viper.GetString("bh-token-key")
-
+		bhReceiverOperationID = viper.GetString("receiver-operation-id")
+		guarded := bhReceiverOperationID != ""
+		if guarded && !validGuardedReceiver(bhReceiverOperationID) {
+			return fmt.Errorf("receiver-operation-id must be a nonempty lowercase canonical UUID")
+		}
 		if !noDB {
 			dbPath = strings.TrimSpace(viper.GetString("db"))
 			if dbPath == "" {
 				dbPath = defaultDBPath()
 			}
 			if dbPath != "" {
-				st, err := store.Open(dbPath)
-				if err != nil {
+				if err := os.MkdirAll(filepath.Dir(dbPath), 0o750); err != nil {
+					if guarded {
+						return fmt.Errorf("create guarded BloodHound database directory: %w", err)
+					}
+					slog.Warn("cannot create database directory", "error", err)
+				} else if st, err := store.Open(dbPath); err != nil {
+					if guarded {
+						return fmt.Errorf("open guarded BloodHound database: %w", err)
+					}
 					slog.Warn("database open failed", "error", err)
 				} else {
 					cliStore = st
@@ -124,16 +137,27 @@ var bhUploadCmd = &cobra.Command{
 		}
 		tmpPath := tmpFile.Name()
 		defer os.Remove(tmpPath)
+		if err := tmpFile.Close(); err != nil {
+			return fmt.Errorf("close temp file: %w", err)
+		}
 
 		if err := bloodhound.Export(b, tmpPath); err != nil {
 			return fmt.Errorf("export: %w", err)
 		}
 
-		ctx := context.Background()
+		ctx := cmd.Context()
+		if ctx == nil {
+			ctx = context.Background()
+		}
 		client := bloodhound.NewClient(bhURL, auth)
+		client.DisableRetries = bhReceiverOperationID != ""
 
 		fmt.Fprintln(cmd.OutOrStdout(), "Uploading schema...")
-		if err := client.UploadSchema(ctx); err != nil {
+		if bhReceiverOperationID != "" {
+			if err := executeGuardedSchema(ctx, client, bhReceiverOperationID, dbPath); err != nil {
+				return fmt.Errorf("upload schema: %w", err)
+			}
+		} else if err := client.UploadSchema(ctx); err != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "warning: schema upload failed (data upload may still work): %v\n", err)
 		} else {
 			fmt.Fprintln(cmd.OutOrStdout(), "Schema uploaded (or extensions endpoint not available — generic graph mode).")
@@ -142,7 +166,11 @@ var bhUploadCmd = &cobra.Command{
 		nodes := b.Nodes()
 		edges := b.Edges()
 		fmt.Fprintf(cmd.OutOrStdout(), "Uploading data (%d nodes, %d edges)...\n", len(nodes), len(edges))
-		if err := client.UploadData(ctx, tmpPath); err != nil {
+		if bhReceiverOperationID != "" {
+			if err := executeGuardedUpload(ctx, client, bhReceiverOperationID, tmpPath, cliStore, dbPath); err != nil {
+				return fmt.Errorf("upload data: %w", err)
+			}
+		} else if err := client.UploadData(ctx, tmpPath); err != nil {
 			return fmt.Errorf("upload data: %w", err)
 		}
 
@@ -165,19 +193,21 @@ var bhQueriesCmd = &cobra.Command{
 			return err
 		}
 
-		ctx := context.Background()
-		client := bloodhound.NewClient(bhURL, auth)
-		queries := bloodhound.AttackPathQueries()
-
-		for _, q := range queries {
-			fmt.Fprintf(cmd.OutOrStdout(), "Installing query: %s\n", q.Name)
-			if err := client.CreateSavedQuery(ctx, q); err != nil {
-				slog.Warn("query install failed", "error", err)
-			}
+		ctx := cmd.Context()
+		if ctx == nil {
+			ctx = context.Background()
 		}
-
-		fmt.Fprintf(cmd.OutOrStdout(), "Installed %d saved queries.\n", len(queries))
-		return nil
+		client := bloodhound.NewClient(bhURL, auth)
+		client.DisableRetries = bhReceiverOperationID != ""
+		queries := bloodhound.AttackPathQueries()
+		if bhReceiverOperationID != "" {
+			if err := executeGuardedQueries(ctx, client, queries, bhReceiverOperationID, cliStore, dbPath); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Installed %d saved queries.\n", len(queries))
+			return nil
+		}
+		return installAllSavedQueries(ctx, client, queries)
 	},
 }
 
@@ -195,10 +225,21 @@ var bhSchemaCmd = &cobra.Command{
 			return err
 		}
 
-		ctx := context.Background()
+		ctx := cmd.Context()
+		if ctx == nil {
+			ctx = context.Background()
+		}
 		client := bloodhound.NewClient(bhURL, auth)
+		client.DisableRetries = bhReceiverOperationID != ""
 
 		fmt.Fprintln(cmd.OutOrStdout(), "Uploading schema...")
+		if bhReceiverOperationID != "" {
+			if err := executeGuardedSchema(ctx, client, bhReceiverOperationID, dbPath); err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), "Schema uploaded successfully.")
+			return nil
+		}
 		if err := client.UploadSchema(ctx); err != nil {
 			return err
 		}
@@ -210,14 +251,43 @@ var bhSchemaCmd = &cobra.Command{
 
 // --- helpers ---
 
+// resolveBloodhoundCredential enforces file-only custody for receiver guards and preserves legacy direct values otherwise.
+func resolveBloodhoundCredential(name string, guarded bool) (string, error) {
+	path := viper.GetString("bh-" + name + "-file")
+	direct := viper.GetString("bh-" + name)
+	if !guarded {
+		return resolveCredentialValue(name, path, direct)
+	}
+	if direct != "" {
+		return "", fmt.Errorf("receiver-aware BloodHound operations require --%s-file, not direct %s values", name, name)
+	}
+	if path == "" {
+		return "", fmt.Errorf("receiver-aware BloodHound operations require --%s-file", name)
+	}
+	return resolveCredentialValue(name, path, "")
+}
+
+// bhAuth constructs guarded HMAC auth only from private files and retains legacy direct or bearer compatibility.
 func bhAuth() (bloodhound.Authenticator, error) {
-	if bhTokenID != "" && bhTokenKey != "" {
-		return &bloodhound.HMACAuth{TokenID: bhTokenID, TokenKey: bhTokenKey}, nil
+	guarded := bhReceiverOperationID != ""
+	if guarded && !validGuardedReceiver(bhReceiverOperationID) {
+		return nil, fmt.Errorf("receiver-operation-id must be a nonempty lowercase canonical UUID")
 	}
-	if bhTokenID != "" {
-		return &bloodhound.BearerAuth{Token: bhTokenID}, nil
+	tokenID, err := resolveBloodhoundCredential("token-id", guarded)
+	if err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("BloodHound credentials required: set --token-id/--token-key or GOGATOZ_BH_TOKEN_ID/GOGATOZ_BH_TOKEN_KEY")
+	tokenKey, err := resolveBloodhoundCredential("token-key", guarded)
+	if err != nil {
+		return nil, err
+	}
+	if tokenID != "" && tokenKey != "" {
+		return &bloodhound.HMACAuth{TokenID: tokenID, TokenKey: tokenKey}, nil
+	}
+	if tokenID != "" {
+		return &bloodhound.BearerAuth{Token: tokenID}, nil
+	}
+	return nil, fmt.Errorf("BloodHound credentials required: set --token-id/--token-key or private credential files")
 }
 
 func buildGraphFromInputs(sessionID uint, inputPath string) (*bloodhound.Builder, error) {
@@ -374,9 +444,20 @@ func init() {
 	bloodhoundCmd.PersistentFlags().StringVar(&bhURL, "url", "", "BloodHound-CE instance URL (env: GOGATOZ_BH_URL)")
 	bloodhoundCmd.PersistentFlags().StringVar(&bhTokenID, "token-id", "", "BloodHound-CE API token ID (env: GOGATOZ_BH_TOKEN_ID)")
 	bloodhoundCmd.PersistentFlags().StringVar(&bhTokenKey, "token-key", "", "BloodHound-CE API token key (env: GOGATOZ_BH_TOKEN_KEY)")
+	bloodhoundCmd.PersistentFlags().StringVar(&bhReceiverOperationID, "receiver-operation-id", "", "Stable receiver UUID for a phased admitted BloodHound operation (no credential)")
+	bloodhoundCmd.PersistentFlags().StringVar(&bhTokenIDFile, "token-id-file", "", "Private BloodHound-CE token ID file (0400/0600 on Unix, private ACL on Windows)")
+	bloodhoundCmd.PersistentFlags().StringVar(&bhTokenKeyFile, "token-key-file", "", "Private BloodHound-CE token key file (0400/0600 on Unix, private ACL on Windows)")
 	_ = viper.BindEnv("bh-url", "GOGATOZ_BH_URL")
 	_ = viper.BindEnv("bh-token-id", "GOGATOZ_BH_TOKEN_ID")
 	_ = viper.BindEnv("bh-token-key", "GOGATOZ_BH_TOKEN_KEY")
+	_ = viper.BindPFlag("bh-url", bloodhoundCmd.PersistentFlags().Lookup("url"))
+	_ = viper.BindPFlag("bh-token-id", bloodhoundCmd.PersistentFlags().Lookup("token-id"))
+	_ = viper.BindPFlag("bh-token-key", bloodhoundCmd.PersistentFlags().Lookup("token-key"))
+	_ = viper.BindPFlag("receiver-operation-id", bloodhoundCmd.PersistentFlags().Lookup("receiver-operation-id"))
+	_ = viper.BindPFlag("bh-token-id-file", bloodhoundCmd.PersistentFlags().Lookup("token-id-file"))
+	_ = viper.BindPFlag("bh-token-key-file", bloodhoundCmd.PersistentFlags().Lookup("token-key-file"))
+	_ = viper.BindEnv("bh-token-id-file", "GOGATOZ_BH_TOKEN_ID_FILE")
+	_ = viper.BindEnv("bh-token-key-file", "GOGATOZ_BH_TOKEN_KEY_FILE")
 
 	// Export subcommand
 	bhExportCmd.Flags().UintVar(&bhExportSession, "session", 0, "Session ID to export from database")

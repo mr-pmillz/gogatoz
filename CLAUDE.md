@@ -196,6 +196,7 @@ golangci-lint v2 config in `.golangci-lint.yml`. Key enabled linters: bodyclose,
 | Variable             | Purpose                                                                |
 |----------------------|------------------------------------------------------------------------|
 | `GITLAB_TOKEN`       | GitLab PAT (scopes: api, read_repository; write_repository for attack) |
+| `GOGATOZ_TOKEN_FILE` | `0400`/`0600` GitLab token file (`--token-file`)                      |
 | `GITLAB_URL`         | GitLab instance URL (default: https://gitlab.com)                      |
 | `GOGATOZ_CONFIG`     | Config file path                                                       |
 | `GOGATOZ_RATE_RPS`   | Max requests/sec (default: 8)                                          |
@@ -223,6 +224,8 @@ golangci-lint v2 config in `.golangci-lint.yml`. Key enabled linters: bodyclose,
 | `GOGATOZ_BH_URL`     | BloodHound-CE instance URL for upload/queries                         |
 | `GOGATOZ_BH_TOKEN_ID` | BloodHound-CE API token ID (HMAC auth)                               |
 | `GOGATOZ_BH_TOKEN_KEY` | BloodHound-CE API token key (HMAC auth)                             |
+| `GOGATOZ_BH_TOKEN_ID_FILE` | `0400`/`0600` BloodHound token ID file (`--token-id-file`)     |
+| `GOGATOZ_BH_TOKEN_KEY_FILE` | `0400`/`0600` BloodHound token key file (`--token-key-file`)   |
 | `TEST_API_PAT`       | E2E: GitLab token (fallback: `GITLAB_TOKEN`, `CI_JOB_TOKEN`)          |
 | `TEST_GITLAB_URL`    | E2E: GitLab instance URL (default: https://gitlab.com)                 |
 | `TEST_RUNNER_TAG`    | E2E: Runner tag for executable jobs (default: shell_executor)          |
@@ -262,7 +265,7 @@ Branch naming: `feature/description` or `fix/description` for daily work, `relea
 - Separate Go module (`labs/flagserver/go.mod`) — build/test with `cd labs/flagserver && go test ./...`
 - Gin HTTP framework, GORM + PostgreSQL, embedded SPA frontend (Svelte 5 + Tailwind v4)
 - Authentication: per-team passwords (bcrypt cost 12) + JWT (HS256, 24h expiry). Routes: `POST /api/auth/register`, `POST /api/auth/login`
-- Dockerfile uses `CGO_ENABLED=0` (PostgreSQL driver is pure Go, no CGO needed)
+- Dockerfile and `.goreleaser.yaml` target `CGO_ENABLED=0`; GORM uses the pure-Go `github.com/ncruces/go-sqlite3/gormlite` driver, so query/report/pivot persistence works without CGO on every release platform
 - Tests use in-memory SQLite via `OpenTestStore(t)` in `store_test.go` (fast, no Docker needed)
 - Flags stored as SHA256 hashes — `config.go`/`handlers.go` are format-agnostic (no flag format strings)
 - Flag submission endpoint: `POST /api/submit` (not `/api/flags/submit`)

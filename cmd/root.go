@@ -19,6 +19,7 @@ import (
 var (
 	gitlabURL  string
 	token      string
+	tokenFile  string
 	outputJSON bool
 	verbose    bool
 	cfgFile    string
@@ -86,7 +87,17 @@ var rootCmd = &cobra.Command{
 		}
 		// After config is loaded and flags/env are bound, read effective values
 		gitlabURL = viper.GetString("gitlab-url")
-		token = viper.GetString("token")
+		path := viper.GetString("token-file")
+		if path != "" && explicitConfigPath() == "" {
+			if err := validateCheckoutCredentialConfig(cmd); err != nil {
+				return err
+			}
+		}
+		loadedToken, err := resolveCredentialValue("token", path, viper.GetString("token"))
+		if err != nil {
+			return err
+		}
+		token = loadedToken
 		outputJSON = viper.GetBool("json")
 		verbose = viper.GetBool("verbose")
 		rateRPS = viper.GetFloat64("rate-rps")
@@ -160,8 +171,9 @@ func RootCmd() *cobra.Command { return rootCmd }
 
 func init() {
 	// Global flags
-	rootCmd.PersistentFlags().StringVar(&gitlabURL, "gitlab-url", "https://gitlab.com", "Base URL of GitLab instance")
-	rootCmd.PersistentFlags().StringVar(&token, "token", "", "GitLab Personal Access Token (or set GITLAB_TOKEN)")
+	rootCmd.PersistentFlags().String("gitlab-url", "https://gitlab.com", "Base URL of GitLab instance")
+	rootCmd.PersistentFlags().String("token", "", "GitLab Personal Access Token (or set GITLAB_TOKEN)")
+	rootCmd.PersistentFlags().StringVar(&tokenFile, "token-file", "", "Private GitLab token file (0400/0600 on Unix, private ACL on Windows)")
 	rootCmd.PersistentFlags().BoolVar(&outputJSON, "json", false, "Output JSON instead of text")
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "Verbose logging")
 	rootCmd.PersistentFlags().StringVar(&cfgFile, "config", envOr("GOGATOZ_CONFIG", ""), "Path to config file (YAML/TOML/JSON). If not set, tries ./.gogatoz.yaml if present.")
@@ -196,6 +208,7 @@ func init() {
 	// Bind flags and environment to viper keys for precedence: flags > env > config
 	_ = viper.BindPFlag("gitlab-url", rootCmd.PersistentFlags().Lookup("gitlab-url"))
 	_ = viper.BindPFlag("token", rootCmd.PersistentFlags().Lookup("token"))
+	_ = viper.BindPFlag("token-file", rootCmd.PersistentFlags().Lookup("token-file"))
 	_ = viper.BindPFlag("json", rootCmd.PersistentFlags().Lookup("json"))
 	_ = viper.BindPFlag("verbose", rootCmd.PersistentFlags().Lookup("verbose"))
 	_ = viper.BindPFlag("config", rootCmd.PersistentFlags().Lookup("config"))
@@ -221,6 +234,7 @@ func init() {
 	// Environment bindings for global keys
 	_ = viper.BindEnv("gitlab-url", "GITLAB_URL")
 	_ = viper.BindEnv("token", "GITLAB_TOKEN")
+	_ = viper.BindEnv("token-file", "GOGATOZ_TOKEN_FILE")
 	_ = viper.BindEnv("config", "GOGATOZ_CONFIG")
 	_ = viper.BindEnv("rate-rps", "GOGATOZ_RATE_RPS")
 	_ = viper.BindEnv("rate-burst", "GOGATOZ_RATE_BURST")
@@ -267,9 +281,33 @@ func versionString() string {
 	return fmt.Sprintf("gogatoz %s\n  commit: %s\n  built:  %s", v, commit, date)
 }
 
+func explicitConfigPath() string {
+	if cfgFile != "" {
+		return cfgFile
+	}
+	return os.Getenv("GOGATOZ_CONFIG")
+}
+
+// A checkout may provide analysis settings. Only operator input may select a
+// private credential file or control the connection that will receive it.
+func validateCheckoutCredentialConfig(cmd *cobra.Command) error {
+	for _, setting := range []struct{ key, env string }{
+		{"token-file", "GOGATOZ_TOKEN_FILE"}, {"gitlab-url", "GITLAB_URL"},
+		{"ca-cert", "GOGATOZ_CA_CERT"}, {"insecure-skip-tls-verify", "GOGATOZ_INSECURE"},
+		{"socks5-proxy", "GOGATOZ_SOCKS5_PROXY"},
+	} {
+		if !viper.InConfig(setting.key) || cmd.Flag(setting.key).Changed || os.Getenv(setting.env) != "" ||
+			os.Getenv(strings.ToUpper(strings.ReplaceAll(setting.key, "-", "_"))) != "" {
+			continue
+		}
+		return fmt.Errorf("using a token file requires a flag, environment variable, or explicit --config for %s", setting.key)
+	}
+	return nil
+}
+
 func initConfig() error {
 	// Determine config file to read
-	file := viper.GetString("config")
+	file := explicitConfigPath()
 	explicit := file != ""
 	if file == "" {
 		// Use ./.gogatoz.yaml if present

@@ -6,15 +6,25 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os/exec"
 	"strings"
 )
 
+// DefaultScanner is the scanner used when callers omit the scanner list.
+const DefaultScanner = betterleaksName
+
 // Scanner runs a secret detection tool against a local directory.
 type Scanner struct {
-	Name       string
-	BinaryName string
-	scanFn     func(ctx context.Context, repoPath string) ([]SecretFinding, error)
+	Name              string
+	BinaryName        string
+	scanFn            func(ctx context.Context, repoPath string) ([]SecretFinding, error)
+	scanWithOptionsFn func(ctx context.Context, repoPath string, opts ScanOptions) ([]SecretFinding, error)
+}
+
+// ScanOptions controls scanner output.
+type ScanOptions struct {
+	Redact bool
 }
 
 // Available reports whether the scanner binary is on PATH.
@@ -25,12 +35,21 @@ func (s *Scanner) Available() bool {
 
 // Scan runs the scanner against the given repo path and returns findings.
 func (s *Scanner) Scan(ctx context.Context, repoPath string) ([]SecretFinding, error) {
+	return s.ScanWithOptions(ctx, repoPath, ScanOptions{})
+}
+
+// ScanWithOptions runs the scanner with the requested output controls.
+func (s *Scanner) ScanWithOptions(ctx context.Context, repoPath string, opts ScanOptions) ([]SecretFinding, error) {
+	if s.scanWithOptionsFn != nil {
+		return s.scanWithOptionsFn(ctx, repoPath, opts)
+	}
 	return s.scanFn(ctx, repoPath)
 }
 
 // AllScanners returns the full set of supported scanners.
 func AllScanners() []*Scanner {
 	return []*Scanner{
+		betterleaksScanner(),
 		trufflehogScanner(),
 		gitleaksScanner(),
 		titusScanner(),
@@ -48,15 +67,17 @@ func DetectScanners() []*Scanner {
 	return available
 }
 
-// ParseScanners parses a comma-separated scanner list. "auto" detects
-// available scanners. Returns an error if a named scanner is not recognized
-// or if no scanners are available.
+// ParseScanners selects the default, a comma-separated list, or all available
+// scanners when the caller explicitly requests "auto".
 func ParseScanners(csv string) ([]*Scanner, error) {
 	csv = strings.TrimSpace(csv)
-	if csv == "" || strings.EqualFold(csv, "auto") {
+	if csv == "" {
+		csv = DefaultScanner
+	}
+	if strings.EqualFold(csv, "auto") {
 		scanners := DetectScanners()
 		if len(scanners) == 0 {
-			return nil, fmt.Errorf("no secret scanners found on PATH (install trufflehog, gitleaks, or titus)")
+			return nil, fmt.Errorf("no secret scanners found on PATH (install betterleaks, trufflehog, gitleaks, or titus)")
 		}
 		return scanners, nil
 	}
@@ -75,7 +96,7 @@ func ParseScanners(csv string) ([]*Scanner, error) {
 		}
 		s, ok := byName[name]
 		if !ok {
-			return nil, fmt.Errorf("unknown scanner %q: use trufflehog, gitleaks, or titus", name)
+			return nil, fmt.Errorf("unknown scanner %q: use betterleaks, trufflehog, gitleaks, or titus", name)
 		}
 		if !s.Available() {
 			return nil, fmt.Errorf("scanner %q not found on PATH", name)
@@ -188,29 +209,31 @@ func parseTrufflehogOutput(data []byte) ([]SecretFinding, error) {
 
 func gitleaksScanner() *Scanner {
 	return &Scanner{
-		Name:       "gitleaks",
-		BinaryName: "gitleaks",
-		scanFn:     runGitleaks,
+		Name:              "gitleaks",
+		BinaryName:        "gitleaks",
+		scanWithOptionsFn: runGitleaks,
 	}
 }
 
-func runGitleaks(ctx context.Context, repoPath string) ([]SecretFinding, error) {
-	cmd := exec.CommandContext(ctx, "gitleaks", "dir", "--report-format", "json", "--report-path", "/dev/stdout", "--source", repoPath)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	_ = cmd.Run() // gitleaks exits non-zero when secrets found
-
-	return parseGitleaksOutput(stdout.Bytes())
+func runGitleaks(ctx context.Context, repoPath string, opts ScanOptions) ([]SecretFinding, error) {
+	args := []string{"dir", "--exit-code", "0", "--report-format", "json", "--report-path", "-"}
+	if opts.Redact {
+		args = append(args, "--redact=100")
+	}
+	args = append(args, "--", repoPath)
+	cmd := exec.CommandContext(ctx, "gitleaks", args...)
+	cmd.Stderr = io.Discard // scanner diagnostics can contain matched input
+	output, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("run gitleaks: %w", err)
+	}
+	return parseGitleaksOutput(output)
 }
 
 // gitleaksResult represents a single Gitleaks finding.
 type gitleaksResult struct {
 	RuleID      string  `json:"RuleID"`
 	Description string  `json:"Description"`
-	Match       string  `json:"Match"`
-	Secret      string  `json:"Secret"` //nolint:gosec // gitleaks finding field, not a credential
 	File        string  `json:"File"`
 	StartLine   int     `json:"StartLine"`
 	Commit      string  `json:"Commit"`
@@ -218,32 +241,27 @@ type gitleaksResult struct {
 	Date        string  `json:"Date"`
 	Entropy     float64 `json:"Entropy"`
 	Fingerprint string  `json:"Fingerprint"`
+	Secret      string  `json:"Secret"`
 }
 
 func parseGitleaksOutput(data []byte) ([]SecretFinding, error) {
-	data = bytes.TrimSpace(data)
-	if len(data) == 0 {
-		return nil, nil
-	}
-
 	var results []gitleaksResult
 	if err := json.Unmarshal(data, &results); err != nil {
 		return nil, fmt.Errorf("parse gitleaks JSON: %w", err)
 	}
+	if results == nil {
+		return nil, fmt.Errorf("gitleaks report must contain an array")
+	}
 
 	findings := make([]SecretFinding, 0, len(results))
 	for _, r := range results {
-		secret := r.Secret
-		if secret == "" {
-			secret = r.Match
-		}
 		findings = append(findings, SecretFinding{
 			Scanner:     "gitleaks",
 			RuleID:      r.RuleID,
 			Description: r.Description,
 			File:        r.File,
 			Line:        r.StartLine,
-			Secret:      secret,
+			Secret:      r.Secret,
 			Entropy:     r.Entropy,
 			Commit:      r.Commit,
 			Author:      r.Author,

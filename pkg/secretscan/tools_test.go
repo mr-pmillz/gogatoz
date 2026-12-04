@@ -1,8 +1,57 @@
 package secretscan
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
+
+func TestRunGitleaksReportAndExitStatus(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX fixture executable")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	const script = `#!/bin/sh
+test "$*" = "$EXPECT_ARGS" || exit 3
+printf '%s' "$FIXTURE_REPORT"
+printf 'private diagnostic' >&2
+exit "$FIXTURE_STATUS"
+`
+	if err := os.WriteFile(filepath.Join(dir, "gitleaks"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, report, status string
+		redact               bool
+		want                 int
+		fail                 bool
+	}{
+		{name: "clean", report: "[]", status: "0"},
+		{name: "finding", report: `[{"RuleID":"fixture","File":"sample.txt","StartLine":2,"Secret":"fixture-secret"}]`, status: "0", want: 1},
+		{name: "redacted", report: `[{"RuleID":"fixture","Secret":"REDACTED"}]`, status: "0", redact: true, want: 1},
+		{name: "partial", report: "[]", status: "1", fail: true},
+		{name: "missing", report: "", status: "0", fail: true},
+		{name: "malformed", report: "{", status: "0", fail: true},
+		{name: "null", report: "null", status: "0", fail: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("FIXTURE_REPORT", tc.report)
+			t.Setenv("FIXTURE_STATUS", tc.status)
+			args := "dir --exit-code 0 --report-format json --report-path -"
+			if tc.redact {
+				args += " --redact=100"
+			}
+			t.Setenv("EXPECT_ARGS", args+" -- sample path")
+			got, err := runGitleaks(t.Context(), "sample path", ScanOptions{Redact: tc.redact})
+			if (err != nil) != tc.fail || len(got) != tc.want || err != nil && strings.Contains(err.Error(), "private diagnostic") {
+				t.Fatalf("got %d findings, err=%v", len(got), err)
+			}
+		})
+	}
+}
 
 //nolint:gosec // test credentials are intentional
 func TestParseTrufflehogOutput(t *testing.T) {
@@ -105,16 +154,19 @@ func TestParseGitleaksOutput(t *testing.T) {
 	if f.Entropy != 3.84 {
 		t.Errorf("Entropy = %f, want 3.84", f.Entropy)
 	}
-
-	// Second finding should use Match when Secret is empty
-	f2 := findings[1]
-	if f2.Secret != "api_key=supersecret" {
-		t.Errorf("expected Match to be used when Secret is empty, got %q", f2.Secret)
+	if f.Secret != "AKIAIOSFODNN7EXAMPLE" {
+		t.Errorf("Secret = %q", f.Secret)
+	}
+	if findings[1].Secret != "" {
+		t.Errorf("empty Secret = %q", findings[1].Secret)
 	}
 }
 
 func TestParseGitleaksOutput_empty(t *testing.T) {
-	findings, err := parseGitleaksOutput([]byte(""))
+	if _, err := parseGitleaksOutput(nil); err == nil {
+		t.Fatal("missing report accepted as a successful scan")
+	}
+	findings, err := parseGitleaksOutput([]byte("[]"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -229,14 +281,14 @@ func TestParseTitusOutput_noResults(t *testing.T) {
 
 func TestAllScanners(t *testing.T) {
 	scanners := AllScanners()
-	if len(scanners) != 3 {
-		t.Fatalf("AllScanners() returned %d, want 3", len(scanners))
+	if len(scanners) != 4 {
+		t.Fatalf("AllScanners() returned %d, want 4", len(scanners))
 	}
 	names := map[string]bool{}
 	for _, s := range scanners {
 		names[s.Name] = true
 	}
-	for _, want := range []string{"trufflehog", "gitleaks", "titus"} {
+	for _, want := range []string{"betterleaks", "trufflehog", "gitleaks", "titus"} {
 		if !names[want] {
 			t.Errorf("missing scanner %q", want)
 		}

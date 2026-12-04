@@ -3,7 +3,6 @@ package secretscan
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -15,10 +14,13 @@ import (
 
 // Options controls secretscan behavior.
 type Options struct {
-	OutputDir    string
-	Scanners     string // "auto" or comma-separated
-	Concurrency  int
-	CloneDepth   int
+	OutputDir   string
+	Scanners    string // Empty selects DefaultScanner. "auto" selects all installed scanners.
+	Concurrency int
+	CloneDepth  int
+	// FullHistory fetches all commits for the clone. Scanners examine the working tree.
+	// A positive CloneDepth conflicts with FullHistory.
+	FullHistory  bool
 	DiscardRepos bool
 	Redact       bool
 
@@ -47,15 +49,32 @@ type projectInfo struct {
 	HTTPURLToRepo     string
 }
 
+// normalizeCloneDepth applies the library's shallow default without erasing an
+// explicitly requested full-history clone.
+func normalizeCloneDepth(depth int, fullHistory bool) (int, error) {
+	if depth < 0 || (fullHistory && depth > 0) {
+		return 0, fmt.Errorf("full-history clone cannot be combined with a positive depth")
+	}
+	if fullHistory {
+		return 0, nil
+	}
+	if depth == 0 {
+		return 1, nil
+	}
+	return depth, nil
+}
+
 // Run discovers GitLab projects, clones them, scans for secrets, and returns results.
 // If opts.ScanDir is set, it skips discovery and cloning, scanning existing repos instead.
 func Run(ctx context.Context, cl *gitlabx.Client, token string, opts Options) ([]ScanResult, error) {
 	if opts.Concurrency <= 0 {
 		opts.Concurrency = 4
 	}
-	if opts.CloneDepth <= 0 {
-		opts.CloneDepth = 1
+	depth, err := normalizeCloneDepth(opts.CloneDepth, opts.FullHistory)
+	if err != nil {
+		return nil, err
 	}
+	opts.CloneDepth = depth
 
 	scanners, err := ParseScanners(opts.Scanners)
 	if err != nil {
@@ -144,18 +163,27 @@ func scanOneProject(ctx context.Context, proj projectInfo, scanners []*Scanner, 
 
 	// Determine repo path
 	var repoPath string
-	needsClone := opts.ScanDir == ""
+	var cleanup func() error
 
-	if needsClone {
-		repoPath = CloneDestPath(opts.OutputDir, proj.PathWithNamespace)
+	if opts.ScanDir == "" {
+		var err error
+		repoPath, err = prepareCloneDest(opts.OutputDir, proj.PathWithNamespace)
+		if err != nil {
+			r.Error = fmt.Sprintf("clone destination: %v", err)
+			r.DurationMS = time.Since(start).Milliseconds()
+			return r
+		}
 		r.ClonePath = repoPath
 
-		// Clone the project
-		if err := CloneProject(ctx, proj.HTTPURLToRepo, token, repoPath, opts.CloneDepth); err != nil {
+		local, err := prepareCheckout(ctx, proj.HTTPURLToRepo, token, repoPath, opts.CloneDepth, opts.DiscardRepos)
+		if err != nil {
 			r.Error = fmt.Sprintf("clone: %v", err)
 			r.DurationMS = time.Since(start).Milliseconds()
 			return r
 		}
+		repoPath = local.path
+		r.ClonePath = repoPath
+		cleanup = local.cleanup
 	} else {
 		repoPath = filepath.Join(opts.ScanDir, filepath.FromSlash(proj.PathWithNamespace))
 		r.ClonePath = repoPath
@@ -164,7 +192,7 @@ func scanOneProject(ctx context.Context, proj projectInfo, scanners []*Scanner, 
 	// Run each scanner
 	var scannerNames []string
 	for _, s := range scanners {
-		findings, err := s.Scan(ctx, repoPath)
+		findings, err := s.ScanWithOptions(ctx, repoPath, ScanOptions{Redact: opts.Redact})
 		if err != nil {
 			if r.Error != "" {
 				r.Error += "; "
@@ -184,9 +212,15 @@ func scanOneProject(ctx context.Context, proj projectInfo, scanners []*Scanner, 
 	}
 
 	// Optionally discard cloned repo
-	if needsClone && opts.DiscardRepos && repoPath != "" {
-		_ = os.RemoveAll(repoPath)
-		r.ClonePath = "" // clear since it's been removed
+	if cleanup != nil {
+		if err := cleanup(); err != nil {
+			if r.Error != "" {
+				r.Error += "; "
+			}
+			r.Error += fmt.Sprintf("remove checkout: %v", err)
+		} else {
+			r.ClonePath = ""
+		}
 	}
 
 	r.DurationMS = time.Since(start).Milliseconds()

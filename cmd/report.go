@@ -2,8 +2,10 @@ package cmd
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -186,50 +188,60 @@ func loadFromFile(path string) ([]enumerate.Result, error) {
 	}
 	defer f.Close()
 
-	// Peek at first non-whitespace byte to detect format
-	buf := bufio.NewReader(f)
-	var b byte
+	reader := newBoundedInput(f)
+	isArray, err := detectEnumerateJSONArray(reader)
+	if err != nil {
+		return nil, fmt.Errorf("read input: %w", err)
+	}
+	if isArray {
+		return decodeEnumerateJSONArray(reader)
+	}
+	return readEnumerateJSONL(reader)
+}
+
+// readEnumerateJSONL loads bounded native records from the canonical input
+// reader, allowing blank lines without counting them toward the record maximum.
+func readEnumerateJSONL(reader *bufio.Reader) ([]enumerate.Result, error) {
+	results := make([]enumerate.Result, 0)
 	for {
-		b, err = buf.ReadByte()
+		line, more, err := reader.ReadLine()
+		if err == io.EOF {
+			return results, nil
+		}
 		if err != nil {
-			return nil, fmt.Errorf("read input: %w", err)
+			return nil, fmt.Errorf("read JSONL: %w", err)
 		}
-		if b != ' ' && b != '\t' && b != '\n' && b != '\r' {
-			break
+		record := append([]byte(nil), line...)
+		if len(record) > maxEnumerateRecordBytes {
+			return nil, fmt.Errorf("enumerate JSONL record exceeds %d bytes", maxEnumerateRecordBytes)
 		}
-	}
-	if err := buf.UnreadByte(); err != nil {
-		return nil, fmt.Errorf("unread input: %w", err)
-	}
+		for more {
+			line, more, err = reader.ReadLine()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return nil, fmt.Errorf("read JSONL: %w", err)
+			}
+			if len(record)+len(line) > maxEnumerateRecordBytes {
+				return nil, fmt.Errorf("enumerate JSONL record exceeds %d bytes", maxEnumerateRecordBytes)
+			}
+			record = append(record, line...)
+		}
 
-	if b == '[' {
-		// JSON array
-		var results []enumerate.Result
-		if err := json.NewDecoder(buf).Decode(&results); err != nil {
-			return nil, fmt.Errorf("decode JSON array: %w", err)
-		}
-		return results, nil
-	}
-
-	// JSONL: one result per line
-	var results []enumerate.Result
-	scanner := bufio.NewScanner(buf)
-	scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
+		line = bytes.TrimSpace(record)
+		if len(line) == 0 {
 			continue
 		}
-		var r enumerate.Result
-		if err := json.Unmarshal([]byte(line), &r); err != nil {
+		if len(results) >= maxEnumerateInputRecords {
+			return nil, fmt.Errorf("enumerate input exceeds %d records", maxEnumerateInputRecords)
+		}
+		var result enumerate.Result
+		if err := json.Unmarshal(line, &result); err != nil {
 			return nil, fmt.Errorf("decode JSONL line: %w", err)
 		}
-		results = append(results, r)
+		results = append(results, result)
 	}
-	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("read JSONL: %w", err)
-	}
-	return results, nil
 }
 
 func init() {

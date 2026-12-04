@@ -16,6 +16,9 @@ BloodHound-CE OpenGraph integration for GoGatoZ. Maps GitLab CI/CD attack surfac
 | `exporter.go` | `Export()`/`ExportToWriter()` — packages graph into BH-CE compatible ZIP (seed_data.json + cicd-data.json) |
 | `auth.go` | `Authenticator` interface, `HMACAuth` (3-step HMAC-SHA256 chain), `BearerAuth` |
 | `client.go` | `Client` — BH-CE API client: schema upload, file upload (start/upload/end), Cypher query execution, saved query CRUD, retry with exponential backoff |
+| `upload.go` | Typed phased upload — exact receiver UUID, native numeric job ID, frozen ZIP bytes/hash, single-attempt start/file/end, redirects refused, sanitized ambiguous outcomes |
+| `query_lifecycle.go` | Per-query delete/create observation: earlier native IDs and accepted deletes carry forward, never silently replayed after an uncertain create |
+| `schema_receipt.go` | One-attempt schema receipt with real accepted statuses, explicit generic-graph 404 fallback and receiver-specific evidence |
 | `queries.go` | `AttackPathQueries()` — 10 pre-built Cypher queries for CI/CD attack path analysis |
 
 ## Exported API
@@ -41,6 +44,13 @@ BloodHound-CE OpenGraph integration for GoGatoZ. Maps GitLab CI/CD attack surfac
 - `UploadData(ctx, zipPath) error`
 - `RunCypher(ctx, query) (map[string]any, error)`
 - `CreateSavedQuery(ctx, SavedQuery) error`
+- `StartUpload` / `UploadFile` / `EndUpload` for one immutable receiver and the exact native upload ID, with frozen ZIP bytes and SHA-256 retained across resumption.
+- `UploadSchemaReceipt(ctx, receiver)` for a single accepted schema request or the documented generic-graph fallback. It never follows an HTTP mutation redirect.
+- Receiver-aware operations make at most one HTTP attempt per immutable upload/query phase. Ordinary legacy client methods retain their existing interactive retry behavior. Ambiguous transport, 5xx, or partial phase outcomes are not definitive rejection or permission to restart.
+
+## Testing
+
+Focused tests use in-memory buffers, `httptest` servers and synthetic inputs, with no live provider calls. Alongside the original constructor, authorizer and graph tests, they cover each phase including definite 4xx rejection, ambiguous 5xx, redirect refusal, frozen archive mismatch, exact numeric/native identity preservation, resumption and per-query outcomes, plus the native schema fallback and one-attempt receipts. Fixture files contain no live tokens, private keys or exfiltrated values.
 
 ## Node ID Scheme
 
