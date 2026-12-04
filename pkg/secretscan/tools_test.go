@@ -1,8 +1,47 @@
 package secretscan
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
+
+func TestRunGitleaksReportAndExitStatus(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX fixture executable")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	const script = `#!/bin/sh
+test "$*" = "dir --exit-code 0 --redact=100 --report-format json --report-path - -- sample path" || exit 3
+printf '%s' "$FIXTURE_REPORT"
+printf 'private diagnostic' >&2
+exit "$FIXTURE_STATUS"
+`
+	if err := os.WriteFile(filepath.Join(dir, "gitleaks"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, report, status string
+		want                 int
+		fail                 bool
+	}{
+		{"clean", "[]", "0", 0, false},
+		{"finding", `[{"RuleID":"fixture","File":"sample.txt","StartLine":2}]`, "0", 1, false},
+		{"partial", "[]", "1", 0, true}, {"missing", "", "0", 0, true}, {"malformed", "{", "0", 0, true}, {"null", "null", "0", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("FIXTURE_REPORT", tc.report)
+			t.Setenv("FIXTURE_STATUS", tc.status)
+			got, err := runGitleaks(t.Context(), "sample path")
+			if (err != nil) != tc.fail || len(got) != tc.want || err != nil && strings.Contains(err.Error(), "private diagnostic") {
+				t.Fatalf("got %d findings, err=%v", len(got), err)
+			}
+		})
+	}
+}
 
 //nolint:gosec // test credentials are intentional
 func TestParseTrufflehogOutput(t *testing.T) {
@@ -106,15 +145,18 @@ func TestParseGitleaksOutput(t *testing.T) {
 		t.Errorf("Entropy = %f, want 3.84", f.Entropy)
 	}
 
-	// Second finding should use Match when Secret is empty
-	f2 := findings[1]
-	if f2.Secret != "api_key=supersecret" {
-		t.Errorf("expected Match to be used when Secret is empty, got %q", f2.Secret)
+	for _, finding := range findings {
+		if finding.Secret != "****" {
+			t.Fatal("matched value retained in the scanner report")
+		}
 	}
 }
 
 func TestParseGitleaksOutput_empty(t *testing.T) {
-	findings, err := parseGitleaksOutput([]byte(""))
+	if _, err := parseGitleaksOutput(nil); err == nil {
+		t.Fatal("missing report accepted as a successful scan")
+	}
+	findings, err := parseGitleaksOutput([]byte("[]"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

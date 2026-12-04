@@ -3,6 +3,7 @@ package secretscan
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -98,12 +99,29 @@ func TestCloneProjectUsesPrivateCredentialHelper(t *testing.T) {
 	dir := t.TempDir()
 	argsPath := filepath.Join(dir, "git-args")
 	credentialsPath := filepath.Join(dir, "git-credentials")
-	fakeGit := "#!/bin/sh\n" +
-		"printf '%s\\n' \"$@\" > " + argsPath + "\n" +
-		"helper=\n" +
-		"for arg in \"$@\"; do case \"$arg\" in credential.helper=*) helper=${arg#credential.helper=};; esac; done\n" +
-		"test -n \"$helper\"\n" +
-		"printf 'protocol=https\\nhost=gitlab.local\\n\\n' | \"$helper\" get > " + credentialsPath + "\n"
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is required for the credential protocol check")
+	}
+	t.Setenv("TEST_REAL_GIT", realGit)
+	t.Setenv("TEST_GIT_DIR", dir)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, "gitconfig"))
+	if err := os.WriteFile(filepath.Join(dir, "gitconfig"), []byte("[credential]\n\thelper = !echo used >> \"$TEST_GIT_DIR/inherited\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tmp := filepath.Join(dir, "temp with ' quotes")
+	if err := os.Mkdir(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", tmp)
+	const fakeGit = `#!/bin/sh
+set -eu
+printf '%s\n' "$@" > "$TEST_GIT_DIR/git-args"
+printf '%s' "$GOGATOZ_GIT_CREDENTIAL_HELPER" > "$TEST_GIT_DIR/helper-path"
+printf 'protocol=https\nhost=gitlab.local\n\n' | "$TEST_REAL_GIT" "$1" "$2" "$3" "$4" credential fill > "$TEST_GIT_DIR/git-credentials"
+"$TEST_REAL_GIT" "$1" "$2" "$3" "$4" credential approve < "$TEST_GIT_DIR/git-credentials"
+`
 	gitPath := filepath.Join(dir, "git")
 	if err := os.WriteFile(gitPath, []byte(fakeGit), 0o700); err != nil {
 		t.Fatalf("write fake git: %v", err)
@@ -122,6 +140,9 @@ func TestCloneProjectUsesPrivateCredentialHelper(t *testing.T) {
 		t.Fatalf("read fake Git argv: %v", err)
 	}
 	args := string(argsBytes)
+	if !strings.HasPrefix(args, "-c\ncredential.helper=\n-c\ncredential.helper=") {
+		t.Fatalf("Git must reset inherited helpers before registering its private helper: %q", args)
+	}
 	if strings.Contains(args, token) || strings.Contains(args, "oauth2") {
 		t.Errorf("Git argv contains credential material: %q", args)
 	}
@@ -136,19 +157,17 @@ func TestCloneProjectUsesPrivateCredentialHelper(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read helper response: %v", err)
 	}
-	if string(credentials) != "username=oauth2\npassword="+token+"\n" {
-		t.Errorf("unexpected helper response: %q", credentials)
+	if !strings.Contains(string(credentials), "username=oauth2\npassword="+token+"\n") {
+		t.Error("private helper did not provide its credential")
 	}
-	var helper string
-	for _, arg := range strings.Split(args, "\n") {
-		if value, found := strings.CutPrefix(arg, "credential.helper="); found {
-			helper = value
-		}
+	if _, err := os.Stat(filepath.Join(dir, "inherited")); !os.IsNotExist(err) {
+		t.Fatal("inherited helper received a credential operation")
 	}
-	if helper == "" {
-		t.Fatalf("Git argv has no credential helper: %q", args)
+	helper, err := os.ReadFile(filepath.Join(dir, "helper-path"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Dir(helper)); !os.IsNotExist(err) { //nolint:gosec // helper is the exact path emitted by the helper contract under test
+	if _, err := os.Stat(filepath.Dir(string(helper))); !os.IsNotExist(err) { //nolint:gosec // helper is the exact path emitted by the helper contract under test
 		t.Errorf("private helper directory was not removed: %v", err)
 	}
 }

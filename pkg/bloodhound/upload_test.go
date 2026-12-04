@@ -19,6 +19,32 @@ import (
 
 const testReceiverOperationID = "123e4567-e89b-42d3-a456-426614174000"
 
+func TestUploadRefusesForeignAndUnboundNativeIDs(t *testing.T) {
+	first := NewClient("https://EXAMPLE.invalid:443/tenant/", nil)
+	same := NewClient("https://example.invalid/tenant", nil)
+	other := NewClient("https://example.invalid/other", &BearerAuth{Token: "fixture"})
+	if first.DestinationID() != same.DestinationID() || first.DestinationID() == other.DestinationID() {
+		t.Fatal("destination identity must normalize origin and preserve base path")
+	}
+	other.HTTPClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("used foreign native ID")
+		return nil, nil
+	})}
+	data := []byte("synthetic archive")
+	path := writeUploadFixture(t, "data.zip", data)
+	for _, dest := range []string{"", first.DestinationID()} {
+		prior := startedUploadReceipt(data)
+		prior.Destination = dest
+		if _, err := other.UploadFile(t.Context(), prior, path); err == nil {
+			t.Fatal("accepted foreign file receipt")
+		}
+		prior.Stage, prior.HTTPStatus = UploadStageFileAccepted, http.StatusAccepted
+		if _, err := other.EndUpload(t.Context(), prior); err == nil {
+			t.Fatal("accepted foreign end receipt")
+		}
+	}
+}
+
 // writeUploadFixture creates a local archive fixture for phased upload tests.
 func writeUploadFixture(t *testing.T, name string, data []byte) string {
 	t.Helper()
@@ -34,6 +60,7 @@ func writeUploadFixture(t *testing.T, name string, data []byte) string {
 func startedUploadReceipt(archive []byte) *UploadReceipt {
 	digest := sha256.Sum256(archive)
 	return &UploadReceipt{
+		Destination:         NewClient("https://bloodhound.invalid", nil).DestinationID(),
 		ReceiverOperationID: testReceiverOperationID,
 		NativeJobID:         42,
 		Stage:               UploadStageStarted,
@@ -176,6 +203,7 @@ func TestClientStartUpload(t *testing.T) {
 		t.Fatalf("StartUpload() error = %v", err)
 	}
 	want := UploadReceipt{
+		Destination:         client.DestinationID(),
 		ReceiverOperationID: testReceiverOperationID,
 		NativeJobID:         42,
 		Stage:               UploadStageStarted,
@@ -306,8 +334,6 @@ func TestClientUploadFileFrozenMismatchDoesNotSend(t *testing.T) {
 	if err := os.WriteFile(zipPath, modified, 0o600); err != nil {
 		t.Fatalf("substitute upload fixture: %v", err)
 	}
-	prior := startedUploadReceipt(original)
-	snapshot := *prior
 	attempts := 0
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -317,6 +343,9 @@ func TestClientUploadFileFrozenMismatchDoesNotSend(t *testing.T) {
 	defer srv.Close()
 
 	client := NewClient(srv.URL, &BearerAuth{Token: "test-token"})
+	prior := startedUploadReceipt(original)
+	prior.Destination = client.DestinationID()
+	snapshot := *prior
 	receipt, err := client.UploadFile(context.Background(), prior, zipPath)
 	requireUploadError(t, err, UploadStageFileAccepted, UploadOutcomeAmbiguous)
 	if receipt != nil {
@@ -404,6 +433,7 @@ func verifyPhasedUploadFailure(
 	client.MaxRetries = 8
 	var priorSnapshot UploadReceipt
 	if operation.prior != nil {
+		operation.prior.Destination = client.DestinationID()
 		priorSnapshot = *operation.prior
 	}
 	receipt, err := operation.invoke(context.Background(), client)

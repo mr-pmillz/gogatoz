@@ -3,9 +3,11 @@ package cmd
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/mr-pmillz/gogatoz/pkg/bloodhound"
 	"github.com/spf13/viper"
 )
 
@@ -16,9 +18,7 @@ func writeCredentialFixture(t *testing.T, name, content string, mode os.FileMode
 	if err := os.WriteFile(path, []byte(content), mode); err != nil {
 		t.Fatalf("write credential fixture: %v", err)
 	}
-	if err := os.Chmod(path, mode); err != nil {
-		t.Fatalf("chmod credential fixture: %v", err)
-	}
+	setCredentialFixtureAccess(t, path, mode)
 	return path
 }
 
@@ -32,7 +32,10 @@ func TestResolveCredentialValue(t *testing.T) {
 	oversized := writeCredentialFixture(t, "oversized.token", strings.Repeat("x", 65537), 0o600)
 	symlink := filepath.Join(t.TempDir(), "linked.token")
 	if err := os.Symlink(valid, symlink); err != nil {
-		t.Fatalf("create credential symlink: %v", err)
+		if runtime.GOOS != "windows" {
+			t.Fatalf("create credential symlink: %v", err)
+		}
+		symlink = ""
 	}
 
 	tests := []struct {
@@ -57,6 +60,9 @@ func TestResolveCredentialValue(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			if tt.name == "symlink refused" && symlink == "" {
+				t.Skip("creating symbolic links requires Windows Developer Mode or privilege")
+			}
 			got, err := resolveCredentialValue("token", tt.path, tt.direct)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("resolveCredentialValue() error = %v, wantErr %v", err, tt.wantErr)
@@ -121,7 +127,9 @@ func TestBloodHoundLoadsCredentialFiles(t *testing.T) {
 	if err := bloodhoundCmd.PersistentPreRunE(bloodhoundCmd, nil); err != nil {
 		t.Fatalf("bloodhound PersistentPreRunE() error = %v", err)
 	}
-	if bhTokenID != "file-id" || bhTokenKey != "file-key" {
-		t.Errorf("BloodHound credentials = %q/%q, want file-id/file-key", bhTokenID, bhTokenKey)
+	auth, err := bhAuth()
+	hmac, ok := auth.(*bloodhound.HMACAuth)
+	if err != nil || !ok || hmac.TokenID != "file-id" || hmac.TokenKey != "file-key" {
+		t.Errorf("expected HMAC authentication from private files: %v", err)
 	}
 }

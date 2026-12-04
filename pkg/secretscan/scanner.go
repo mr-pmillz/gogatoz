@@ -19,7 +19,8 @@ type Options struct {
 	Scanners    string // "auto" or comma-separated
 	Concurrency int
 	CloneDepth  int
-	// FullHistory requests all commits; it conflicts with a positive CloneDepth.
+	// FullHistory fetches all commits for the clone. Scanners examine the working tree.
+	// A positive CloneDepth conflicts with FullHistory.
 	FullHistory  bool
 	DiscardRepos bool
 	Redact       bool

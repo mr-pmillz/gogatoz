@@ -267,7 +267,8 @@ func TestBHGuardedAuthRequiresPrivateCredentialFiles(t *testing.T) {
 	t.Run("legacy direct values remain supported", func(t *testing.T) {
 		resetBloodhoundCredentialProbe(t)
 		bhReceiverOperationID = ""
-		bhTokenID, bhTokenKey = "legacy-id", "legacy-key"
+		viper.Set("bh-token-id", "legacy-id")
+		viper.Set("bh-token-key", "legacy-key")
 		if _, err := bhAuth(); err != nil {
 			t.Fatalf("legacy direct authentication: %v", err)
 		}

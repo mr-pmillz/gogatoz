@@ -27,8 +27,25 @@ func receiptTestDigest(body string) string {
 // uploadReceiptFixture creates a receiver-bound accepted upload observation without real endpoint data.
 func uploadReceiptFixture(stage string, body string) BloodHoundUploadReceipt {
 	return BloodHoundUploadReceipt{
+		Destination:         receiptTestDigest("instance"),
 		ReceiverOperationID: "123e4567-e89b-42d3-a456-426614174000",
 		NativeJobID:         42, Stage: stage, ZipBytes: int64(len(body)), ZipSHA256: receiptTestDigest(body), HTTPStatus: 200,
+	}
+}
+
+func TestBloodHoundLegacyReceiptKeepsUnknownDestination(t *testing.T) {
+	s := receiptTestStore(t)
+	row := uploadReceiptFixture("started", "archive")
+	// Older rows acquire a NULL destination column during AutoMigrate.
+	if err := s.db.Omit("Destination").Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetBloodHoundUploadReceipt(t.Context(), row.ReceiverOperationID)
+	if err != nil || got == nil || got.Destination != "" {
+		t.Fatalf("unexpected migrated receipt: %+v, %v", got, err)
+	}
+	if err := s.AppendBloodHoundUploadReceipt(t.Context(), row); !errors.Is(err, ErrBloodHoundReceiptConflict) {
+		t.Fatalf("new endpoint claimed a legacy job: %v", err)
 	}
 }
 
@@ -89,6 +106,7 @@ func TestBloodHoundQueryReceiptsPreserveIndependentObservations(t *testing.T) {
 	ctx := t.Context()
 	previousID, createdID := int64(7), int64(9)
 	candidate := BloodHoundQueryReceipt{
+		Destination:         receiptTestDigest("instance"),
 		ReceiverOperationID: "123e4567-e89b-42d3-a456-426614174000",
 		QueryName:           "Synthetic query", QuerySHA256: receiptTestDigest("MATCH (n) RETURN n"),
 		PreviousQueryID: &previousID, NewQueryID: &createdID, HTTPStatus: 201, Outcome: "created",
@@ -132,6 +150,7 @@ func TestBloodHoundQueryReceiptProgressionPreservesForwardMilestones(t *testing.
 	ctx := t.Context()
 	previousID, deleteStatus := int64(7), 204
 	candidate := BloodHoundQueryReceipt{
+		Destination:         receiptTestDigest("instance"),
 		ReceiverOperationID: "123e4567-e89b-42d3-a456-426614174000",
 		QueryName:           "forward-query", QuerySHA256: receiptTestDigest("MATCH forward"),
 		PreviousQueryID: &previousID, HTTPStatus: 200, Outcome: "pending",

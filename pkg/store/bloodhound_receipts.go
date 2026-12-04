@@ -16,6 +16,7 @@ var ErrBloodHoundReceiptConflict = errors.New("bloodhound receipt conflicts with
 
 // BloodHoundUploadReceipt records one definite accepted upload phase.
 type BloodHoundUploadReceipt struct {
+	Destination         string    `gorm:"column:destination_sha256;type:varchar(64)" json:"destination_sha256"`
 	ReceiverOperationID string    `gorm:"type:text;primaryKey" json:"receiver_operation_id"`
 	NativeJobID         int64     `gorm:"not null" json:"native_job_id"`
 	Stage               string    `gorm:"not null" json:"stage"`
@@ -27,6 +28,7 @@ type BloodHoundUploadReceipt struct {
 
 // BloodHoundQueryReceipt records one saved-query observation and its native numeric IDs.
 type BloodHoundQueryReceipt struct {
+	Destination          string    `gorm:"column:destination_sha256;type:varchar(64)" json:"destination_sha256"`
 	ReceiverOperationID  string    `gorm:"type:text;primaryKey" json:"receiver_operation_id"`
 	QueryName            string    `gorm:"type:text;primaryKey" json:"query_name"`
 	QuerySHA256          string    `gorm:"type:varchar(64);not null" json:"query_sha256"`
@@ -97,11 +99,14 @@ func sameBloodHoundUploadReceipt(existing, candidate BloodHoundUploadReceipt) bo
 
 // sameUploadZip requires the same receiver, native job ID and frozen archive metadata.
 func sameUploadZip(existing, candidate BloodHoundUploadReceipt) bool {
-	return existing.ReceiverOperationID == candidate.ReceiverOperationID && existing.NativeJobID == candidate.NativeJobID && existing.ZipBytes == candidate.ZipBytes && existing.ZipSHA256 == candidate.ZipSHA256
+	return existing.Destination == candidate.Destination && existing.ReceiverOperationID == candidate.ReceiverOperationID && existing.NativeJobID == candidate.NativeJobID && existing.ZipBytes == candidate.ZipBytes && existing.ZipSHA256 == candidate.ZipSHA256
 }
 
 // validateBloodHoundUploadReceipt enforces positive job identity and the documented protocol bounds.
 func validateBloodHoundUploadReceipt(receipt BloodHoundUploadReceipt) error {
+	if !validSHA256Hex(receipt.Destination) {
+		return fmt.Errorf("%w: upload receipt requires a destination", ErrBloodHoundReceiptConflict)
+	}
 	if !receiverOperationIDIsCanonical(receipt.ReceiverOperationID) || receipt.NativeJobID <= 0 || uploadStageOrder[receipt.Stage] == 0 || !validSHA256Hex(receipt.ZipSHA256) || receipt.ZipBytes < 0 || receipt.ZipBytes > 256<<20 || !uploadHTTPAccepted(receipt.Stage, receipt.HTTPStatus) {
 		return fmt.Errorf("%w: invalid upload receipt", ErrBloodHoundReceiptConflict)
 	}
@@ -140,6 +145,8 @@ func (s *Store) AppendBloodHoundQueryReceipt(ctx context.Context, candidate Bloo
 			return tx.Create(&candidate).Error
 		case err != nil:
 			return err
+		case current.Destination != candidate.Destination:
+			return ErrBloodHoundReceiptConflict
 		case current.ReceiverOperationID == candidate.ReceiverOperationID && current.QueryName == candidate.QueryName &&
 			current.QuerySHA256 == candidate.QuerySHA256 && sameOptionalNativeID(current.PreviousQueryID, candidate.PreviousQueryID) &&
 			sameOptionalNativeID(current.NewQueryID, candidate.NewQueryID) && sameOptionalInt(current.PreviousDeleteStatus, candidate.PreviousDeleteStatus) &&
@@ -158,6 +165,9 @@ func (s *Store) AppendBloodHoundQueryReceipt(ctx context.Context, candidate Bloo
 
 // validateBloodHoundQueryReceipt enforces bounded names, body digests and native outcome classes.
 func validateBloodHoundQueryReceipt(receipt BloodHoundQueryReceipt) error {
+	if !validSHA256Hex(receipt.Destination) {
+		return fmt.Errorf("%w: query receipt requires a destination", ErrBloodHoundReceiptConflict)
+	}
 	if !receiverOperationIDIsCanonical(receipt.ReceiverOperationID) || receipt.QueryName == "" || len(receipt.QueryName) > 512 || !validSHA256Hex(receipt.QuerySHA256) || receipt.HTTPStatus < 100 || receipt.HTTPStatus > 599 {
 		return fmt.Errorf("%w: invalid query receipt", ErrBloodHoundReceiptConflict)
 	}

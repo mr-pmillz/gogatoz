@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/mr-pmillz/gogatoz/internal/durablefile"
 )
 
 const (
@@ -37,6 +39,8 @@ var ErrMutationAttemptExists = errors.New("bloodhound mutation attempt already f
 
 // MutationAttempt is bounded lifecycle evidence containing identities and digests, never credentials or request bodies.
 type MutationAttempt struct {
+	Destination         string `json:"destination_sha256"`
+	PreviousQueryID     *int64 `json:"previous_query_id,omitempty"`
 	SchemaVersion       string `json:"schema_version"`
 	ReceiverOperationID string `json:"receiver_operation_id"`
 	Operation           string `json:"operation"`
@@ -108,7 +112,7 @@ func (s *FileAttemptFenceStore) ReserveMutationAttempt(ctx context.Context, atte
 	if err := writeAndCloseAttempt(file, encoded); err != nil {
 		return nil, err
 	}
-	if err := syncMutationAttemptDirectory(filepath.Dir(path)); err != nil {
+	if err := durablefile.SyncDirectory(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -152,10 +156,10 @@ func (s *FileAttemptFenceStore) CompleteMutationAttempt(ctx context.Context, att
 	if err := writeAndCloseAttempt(temporary, encoded); err != nil {
 		return err
 	}
-	if err := os.Rename(name, path); err != nil {
+	if err := durablefile.Publish(name, path); err != nil {
 		return fmt.Errorf("publish completed bloodhound attempt fence: %w", err)
 	}
-	return syncMutationAttemptDirectory(filepath.Dir(path))
+	return nil
 }
 
 // mutationAttemptPath derives a collision-free receiver, query-name and phase path from validated identities.
@@ -174,7 +178,7 @@ func (s *FileAttemptFenceStore) mutationAttemptPath(attempt MutationAttempt) (st
 
 // validateMutationAttempt enforces canonical identities and the exclusive-versus-terminal outcome split.
 func validateMutationAttempt(attempt MutationAttempt, reserve bool) error {
-	if attempt.SchemaVersion != mutationAttemptVersion || !validReceiverOperationID(attempt.ReceiverOperationID) || attempt.ReceiverOperationID == "" || !validMutationDigest(attempt.BodySHA256) {
+	if attempt.SchemaVersion != mutationAttemptVersion || !validReceiverOperationID(attempt.ReceiverOperationID) || !validMutationDigest(attempt.Destination) || !validMutationDigest(attempt.BodySHA256) {
 		return errors.New("invalid bloodhound mutation attempt identity")
 	}
 	switch attempt.Operation {
@@ -185,6 +189,9 @@ func validateMutationAttempt(attempt MutationAttempt, reserve bool) error {
 	case mutationOperationSavedQuery:
 		if attempt.QueryName == "" || len(attempt.QueryName) > 512 || attempt.Phase != "create" && attempt.Phase != "delete" {
 			return errors.New("invalid bloodhound saved-query attempt phase")
+		}
+		if attempt.Phase == "delete" && (attempt.PreviousQueryID == nil || *attempt.PreviousQueryID <= 0) {
+			return errors.New("invalid bloodhound saved-query deletion identity")
 		}
 	default:
 		return errors.New("invalid bloodhound mutation operation")
@@ -247,7 +254,7 @@ func readMutationAttempt(path string) (MutationAttempt, error) {
 func sameMutationAttemptIdentity(left MutationAttempt, right MutationAttempt) bool {
 	return left.SchemaVersion == right.SchemaVersion && left.ReceiverOperationID == right.ReceiverOperationID &&
 		left.Operation == right.Operation && left.QueryName == right.QueryName && left.Phase == right.Phase &&
-		left.BodySHA256 == right.BodySHA256
+		left.BodySHA256 == right.BodySHA256 && left.Destination == right.Destination && sameMutationQueryID(left.PreviousQueryID, right.PreviousQueryID)
 }
 
 // sameMutationAttempt compares immutable identity and terminal evidence for idempotent completion.
@@ -277,23 +284,6 @@ func writeAndCloseAttempt(file *os.File, encoded []byte) error {
 	}
 	if err := file.Close(); err != nil {
 		return fmt.Errorf("close bloodhound attempt fence: %w", err)
-	}
-	return nil
-}
-
-// syncMutationAttemptDirectory makes a fence creation or rename durable across restart.
-func syncMutationAttemptDirectory(path string) error {
-	directory, err := os.Open(path) //nolint:gosec // caller provides a validated local fence directory
-	if err != nil {
-		return fmt.Errorf("open bloodhound attempt fence directory: %w", err)
-	}
-	syncErr := directory.Sync()
-	closeErr := directory.Close()
-	if syncErr != nil {
-		return fmt.Errorf("sync bloodhound attempt fence directory: %w", syncErr)
-	}
-	if closeErr != nil {
-		return fmt.Errorf("close bloodhound attempt fence directory: %w", closeErr)
 	}
 	return nil
 }

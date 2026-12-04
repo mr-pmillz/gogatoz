@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/mr-pmillz/gogatoz/internal/durablefile"
 	"github.com/mr-pmillz/gogatoz/pkg/bloodhound"
 	"github.com/mr-pmillz/gogatoz/pkg/store"
 )
@@ -17,11 +19,13 @@ const guardedQueryOutcomeVersion = "gogatoz.bloodhound.receipts.v1"
 
 // guardedSavedQueryInstaller provides the receiver-aware saved query behavior without generic retries.
 type guardedSavedQueryInstaller interface {
+	DestinationID() string
 	InstallSavedQuery(ctx context.Context, receiver string, receipts bloodhound.SavedQueryReceiptStore, query bloodhound.SavedQuery) (*store.BloodHoundQueryReceipt, error)
 }
 
 // guardedSavedQueryOutcome is a bounded, non-secret operation receipt summary.
 type guardedSavedQueryOutcome struct {
+	Destination         string                         `json:"destination_sha256,omitempty"`
 	SchemaVersion       string                         `json:"schema_version"`
 	ReceiverOperationID string                         `json:"receiver_operation_id"`
 	Outcome             string                         `json:"outcome"`
@@ -56,21 +60,27 @@ func executeGuardedQueries(ctx context.Context, client guardedSavedQueryInstalle
 	if duplicateSavedQueryNames(queries) {
 		return fmt.Errorf("guarded BloodHound queries reject duplicate exact names before native mutation")
 	}
-	if err := configureGuardedAttemptFences(client, dbPath); err != nil {
-		return err
-	}
-	summary := &guardedSavedQueryOutcome{SchemaVersion: guardedQueryOutcomeVersion, ReceiverOperationID: receiver, Expected: len(queries)}
-	defer func() {
-		runErr = errors.Join(runErr, writeGuardedQueryOutcome(guardedQueryReceiptPath(dbPath, receiver), buildGuardedQueryOutcome(summary, runErr)))
-	}()
-	legacy, err := readLegacyGuardedQueryOutcome(dbPath, receiver)
+	guard, err := lockGuardedReceiver(ctx, dbPath, receiver, client.DestinationID())
 	if err != nil {
 		return err
 	}
-	if legacy != nil && legacy.Outcome != "complete" {
-		summary = legacy
-		return legacyGuardedQueryFailure(legacy)
+	defer guard.Close()
+	if err := validateGuardedQueryEvidence(ctx, dbPath, receiver, guard.destination, receipts); err != nil {
+		return err
 	}
+	if native, ok := client.(*bloodhound.Client); ok {
+		client, err = guardedAttemptClient(native, dbPath)
+		if err != nil {
+			return err
+		}
+	}
+	if err := guard.bind(); err != nil {
+		return err
+	}
+	summary := &guardedSavedQueryOutcome{Destination: guard.destination, SchemaVersion: guardedQueryOutcomeVersion, ReceiverOperationID: receiver, Expected: len(queries)}
+	defer func() {
+		runErr = errors.Join(runErr, writeGuardedQueryOutcome(guardedQueryReceiptPath(dbPath, receiver), buildGuardedQueryOutcome(summary, runErr)))
+	}()
 	for _, query := range queries {
 		receipt, err := client.InstallSavedQuery(ctx, receiver, receipts, query)
 		if receipt != nil {
@@ -81,6 +91,38 @@ func executeGuardedQueries(ctx context.Context, client guardedSavedQueryInstalle
 		}
 		if err != nil {
 			return fmt.Errorf("saved query installation stopped after %d accepted observations: %w", summary.Accepted, err)
+		}
+	}
+	return nil
+}
+
+func validateGuardedQueryEvidence(ctx context.Context, dbPath, receiver, destination string, receipts *store.Store) error {
+	legacy, err := readGuardedQueryOutcome(legacyGuardedQueryReceiptPath(dbPath), receiver, true)
+	if err != nil {
+		return err
+	}
+	if legacy != nil {
+		if legacy.Destination != destination {
+			return fmt.Errorf("saved-query receipt has a different or unknown BloodHound destination")
+		}
+		if legacy.Outcome != "complete" {
+			return legacyGuardedQueryFailure(legacy)
+		}
+	}
+	current, err := readGuardedQueryOutcome(guardedQueryReceiptPath(dbPath, receiver), receiver, false)
+	if err != nil || current == nil {
+		return err
+	}
+	if current.Destination != destination {
+		return fmt.Errorf("saved-query summary has a different or unknown BloodHound destination")
+	}
+	for _, record := range current.Records {
+		stored, err := receipts.GetBloodHoundQueryReceipt(ctx, receiver, record.QueryName)
+		if err != nil {
+			return err
+		}
+		if stored == nil || stored.Destination != destination || stored.QuerySHA256 != record.QuerySHA256 {
+			return fmt.Errorf("saved-query summary has no matching database receipt")
 		}
 	}
 	return nil
@@ -98,27 +140,27 @@ func duplicateSavedQueryNames(queries []bloodhound.SavedQuery) bool {
 	return false
 }
 
-// readLegacyGuardedQueryOutcome recovers same-receiver historical evidence but ignores valid foreign lineages.
-func readLegacyGuardedQueryOutcome(dbPath, receiver string) (*guardedSavedQueryOutcome, error) {
-	contents, err := os.ReadFile(legacyGuardedQueryReceiptPath(dbPath))
+// The pre-receiver-specific summary path may legitimately belong to a different receiver.
+func readGuardedQueryOutcome(path, receiver string, allowForeign bool) (*guardedSavedQueryOutcome, error) {
+	contents, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read legacy saved-query receipt: %w", err)
+		return nil, fmt.Errorf("read saved-query receipt: %w", err)
 	}
 	var outcome guardedSavedQueryOutcome
 	if err := json.Unmarshal(contents, &outcome); err != nil {
-		return nil, fmt.Errorf("decode legacy saved-query receipt: %w", err)
+		return nil, fmt.Errorf("decode saved-query receipt: %w", err)
 	}
 	if outcome.ReceiverOperationID != receiver {
-		if validGuardedReceiver(outcome.ReceiverOperationID) {
+		if allowForeign && validGuardedReceiver(outcome.ReceiverOperationID) {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("legacy saved-query receipt receiver mismatch")
+		return nil, fmt.Errorf("saved-query receipt receiver mismatch")
 	}
 	if outcome.SchemaVersion != guardedQueryOutcomeVersion {
-		return nil, fmt.Errorf("legacy saved-query receipt version mismatch")
+		return nil, fmt.Errorf("saved-query receipt version mismatch")
 	}
 	return &outcome, nil
 }
@@ -160,7 +202,8 @@ func buildGuardedQueryOutcome(outcome *guardedSavedQueryOutcome, runErr error) *
 // outcomeAcceptedDelete reports whether any receipt proves an earlier query was deleted or already absent.
 func outcomeAcceptedDelete(records []store.BloodHoundQueryReceipt) bool {
 	for _, record := range records {
-		if record.Outcome == "deleted" || record.PreviousDeleteStatus != nil {
+		status := record.PreviousDeleteStatus
+		if status != nil && (*status >= http.StatusOK && *status < http.StatusMultipleChoices || *status == http.StatusNotFound) {
 			return true
 		}
 	}
@@ -213,7 +256,7 @@ func writeGuardedJSON(path string, document any) error {
 	if strings.TrimSpace(path) == "" {
 		return fmt.Errorf("saved-query receipt summary has no reserved output path")
 	}
-	if err := os.Rename(name, path); err != nil {
+	if err := durablefile.Publish(name, path); err != nil {
 		return fmt.Errorf("publish saved-query receipt summary: %w", err)
 	}
 	return nil

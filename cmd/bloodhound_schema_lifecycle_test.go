@@ -72,10 +72,26 @@ type schemaReceiptFixture struct {
 	calls int
 }
 
+func (*schemaReceiptFixture) DestinationID() string { return fixtureDestination }
+
+func TestGuardedSchemaRefusesDifferentDestination(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "results.db")
+	if err := executeGuardedSchema(t.Context(), &schemaReceiptFixture{}, uploadProbeReceiver, path); err != nil {
+		t.Fatal(err)
+	}
+	other := bloodhound.NewClient("https://other.invalid", nil)
+	if err := executeGuardedSchema(t.Context(), other, uploadProbeReceiver, path); err == nil {
+		t.Fatal("completed schema reused on a different instance")
+	}
+	if got := readSchemaOutcome(t, path); got.Destination != fixtureDestination || got.Outcome != "complete" {
+		t.Fatalf("foreign destination replaced original evidence: %+v", got)
+	}
+}
+
 // UploadSchemaReceipt returns accepted native-looking schema evidence for one exact receiver.
 func (f *schemaReceiptFixture) UploadSchemaReceipt(_ context.Context, receiver string) (*bloodhound.SchemaReceipt, error) {
 	f.calls++
-	return &bloodhound.SchemaReceipt{ReceiverOperationID: receiver, Mode: "bloodhound-schema", Stage: "end-accepted", HTTPStatus: http.StatusNoContent, Source: "cicd"}, nil
+	return &bloodhound.SchemaReceipt{Destination: fixtureDestination, ReceiverOperationID: receiver, Mode: "bloodhound-schema", Stage: "end-accepted", HTTPStatus: http.StatusNoContent, Source: "cicd"}, nil
 }
 
 // TestGuardedSchemaReceiptPathsAreReceiverSpecific verifies one DB directory never overwrites another receiver's schema lineage.
@@ -123,7 +139,8 @@ func TestGuardedSchemaFencesLegacyUncertainOutcome(t *testing.T) {
 	if fixture.calls != 0 {
 		t.Fatalf("legacy uncertain schema outcome issued %d calls", fixture.calls)
 	}
-	if outcome := readSchemaOutcome(t, path); outcome.Outcome != "uncertain" || outcome.Error == nil || outcome.Error.Kind != bloodhound.UploadOutcomeAmbiguous {
+	outcome, err := readGuardedSchemaOutcome(legacyGuardedSchemaReceiptPath(path), uploadProbeReceiver, false)
+	if err != nil || outcome == nil || outcome.Outcome != "uncertain" || outcome.Destination != "" {
 		t.Fatalf("legacy uncertain schema outcome = %+v, want preserved uncertainty", outcome)
 	}
 }

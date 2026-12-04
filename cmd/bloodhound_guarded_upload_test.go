@@ -23,6 +23,10 @@ type phasedUploadFixture struct {
 	ambiguousEnd bool
 }
 
+var fixtureDestination = bloodhound.NewClient("https://bloodhound.invalid", nil).DestinationID()
+
+func (*phasedUploadFixture) DestinationID() string { return fixtureDestination }
+
 func (f *phasedUploadFixture) StartUpload(ctx context.Context, receiver, zipPath string) (*bloodhound.UploadReceipt, error) {
 	f.calls = append(f.calls, "start")
 	archive, err := os.ReadFile(zipPath)
@@ -30,7 +34,7 @@ func (f *phasedUploadFixture) StartUpload(ctx context.Context, receiver, zipPath
 		return nil, err
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256(archive))
-	return &bloodhound.UploadReceipt{ReceiverOperationID: receiver, NativeJobID: f.jobID, Stage: bloodhound.UploadStageStarted, ZipBytes: int64(len(archive)), ZipSHA256: digest, HTTPStatus: 201}, nil
+	return &bloodhound.UploadReceipt{Destination: fixtureDestination, ReceiverOperationID: receiver, NativeJobID: f.jobID, Stage: bloodhound.UploadStageStarted, ZipBytes: int64(len(archive)), ZipSHA256: digest, HTTPStatus: 201}, nil
 }
 
 func (f *phasedUploadFixture) UploadFile(ctx context.Context, prior *bloodhound.UploadReceipt, zipPath string) (*bloodhound.UploadReceipt, error) {
@@ -79,6 +83,7 @@ func uploadReceiptFixture(t *testing.T, database *store.Store, receiver, zipPath
 			status = 200
 		}
 		if err := database.AppendBloodHoundUploadReceipt(context.Background(), store.BloodHoundUploadReceipt{
+			Destination:         fixtureDestination,
 			ReceiverOperationID: receiver, NativeJobID: 42, Stage: currentStage,
 			ZipBytes: archive.bytes, ZipSHA256: archive.sha256, HTTPStatus: status,
 		}); err != nil {
@@ -264,6 +269,7 @@ func TestGuardedUploadDurablyFencesEveryAmbiguousPhase(t *testing.T) {
 
 			assertAmbiguousUploadOutcome(t, dbPath, phase)
 
+			assertChangedArchivePreservesEvidence(t, client, receiver, database, dbPath)
 			if err := executeGuardedUpload(context.Background(), client, receiver, archive, database, dbPath); err == nil {
 				t.Fatal("resume of ambiguous phased attempt error = nil")
 			}
@@ -272,6 +278,50 @@ func TestGuardedUploadDurablyFencesEveryAmbiguousPhase(t *testing.T) {
 			}
 			assertAmbiguousUploadStoredReceipt(t, database, receiver, phase, seedStage)
 		})
+	}
+}
+
+func assertChangedArchivePreservesEvidence(t *testing.T, client phasedUploader, receiver string, database guardedUploadStore, dbPath string) {
+	t.Helper()
+	path := guardedUploadReceiptPath(dbPath, receiver)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	different := filepath.Join(t.TempDir(), "different.zip")
+	if err := os.WriteFile(different, []byte("different archive"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := executeGuardedUpload(t.Context(), client, receiver, different, database, dbPath); err == nil {
+		t.Fatal("changed archive admitted while an earlier phase was uncertain")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || string(before) != string(after) {
+		t.Fatalf("failed admission replaced the original evidence: %v", err)
+	}
+}
+
+func TestGuardedUploadConcurrentCallersShareJob(t *testing.T) {
+	database, _ := guardedQueryFixture(t)
+	dbPath, archive := filepath.Join(t.TempDir(), "receipts.db"), writeUploadFixture(t)
+	client := &phasedUploadFixture{expectedID: 42, jobID: 42}
+	start := make(chan struct{})
+	const callers = 8
+	results := make(chan error, callers)
+	for range callers {
+		go func() {
+			<-start
+			results <- executeGuardedUpload(t.Context(), client, uploadProbeReceiver, archive, database, dbPath)
+		}()
+	}
+	close(start)
+	for range callers {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
+	}
+	if fmt.Sprint(client.calls) != "[start file end]" {
+		t.Fatalf("concurrent callers dispatched %v", client.calls)
 	}
 }
 
@@ -357,8 +407,8 @@ func TestGuardedUploadFencesLegacyAmbiguousReceipts(t *testing.T) {
 			if len(fixture.calls) != 0 {
 				t.Fatalf("legacy ambiguous %s replayed native mutations: %v", phase, fixture.calls)
 			}
-			outcome := readUploadOutcome(t, dbPath)
-			if outcome.Outcome != "uncertain" || outcome.UnverifiedStage != phase {
+			outcome, err := readGuardedUploadAttempt(guardedUploadReceiptPath(dbPath, receiver), legacyGuardedUploadReceiptPath(dbPath), receiver)
+			if err != nil || outcome == nil || outcome.Outcome != "uncertain" || outcome.UnverifiedStage != phase {
 				t.Fatalf("legacy ambiguous outcome = %+v, want preserved uncertain %s", outcome, phase)
 			}
 		})
@@ -377,6 +427,7 @@ func TestGuardedUploadSkipsSupersededAttemptMarker(t *testing.T) {
 	}
 	dbPath := filepath.Join(t.TempDir(), "results.db")
 	stale := &guardedUploadOutcome{
+		Destination:         fixtureDestination,
 		SchemaVersion:       guardedQueryOutcomeVersion,
 		ReceiverOperationID: receiver,
 		Mode:                "bloodhound-upload",

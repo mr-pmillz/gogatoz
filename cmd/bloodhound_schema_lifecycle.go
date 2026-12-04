@@ -13,21 +13,19 @@ import (
 
 // guardedSchemaInstaller produces the native schema receipt without generic retries.
 type guardedSchemaInstaller interface {
+	DestinationID() string
 	UploadSchemaReceipt(ctx context.Context, receiver string) (*bloodhound.SchemaReceipt, error)
 }
 
-// configureGuardedAttemptFences binds native clients to the same resolved durable database directory.
-func configureGuardedAttemptFences(client any, dbPath string) error {
-	native, ok := client.(*bloodhound.Client)
-	if !ok {
-		return nil
-	}
+// guardedAttemptClient binds this invocation to durable state without mutating a shared client.
+func guardedAttemptClient(native *bloodhound.Client, dbPath string) (*bloodhound.Client, error) {
 	fences, err := bloodhound.NewFileAttemptFenceStore(filepath.Dir(dbPath))
 	if err != nil {
-		return fmt.Errorf("configure BloodHound attempt fences: %w", err)
+		return nil, fmt.Errorf("configure BloodHound attempt fences: %w", err)
 	}
-	native.AttemptFences = fences
-	return nil
+	guarded := *native
+	guarded.AttemptFences = fences
+	return &guarded, nil
 }
 
 // guardedReceiverReceiptPath preserves each established receipt stem while separating canonical receiver lineages.
@@ -50,14 +48,11 @@ func executeGuardedSchema(ctx context.Context, client guardedSchemaInstaller, re
 	if ctx == nil || client == nil || !validGuardedReceiver(receiver) || dbPath == "" || dbPath == ":memory:" {
 		return fmt.Errorf("guarded BloodHound schema requires durable receipt storage and receiver identity")
 	}
-	if err := configureGuardedAttemptFences(client, dbPath); err != nil {
+	guard, err := lockGuardedReceiver(ctx, dbPath, receiver, client.DestinationID())
+	if err != nil {
 		return err
 	}
-	outcome := &guardedUploadOutcome{SchemaVersion: guardedQueryOutcomeVersion, ReceiverOperationID: receiver, Mode: "bloodhound-schema"}
-	defer func() {
-		outcome = buildGuardedUploadOutcome(outcome, runErr)
-		runErr = errors.Join(runErr, writeGuardedJSON(guardedSchemaReceiptPath(dbPath, receiver), outcome))
-	}()
+	defer guard.Close()
 	for _, candidate := range []struct {
 		path          string
 		ignoreForeign bool
@@ -72,13 +67,28 @@ func executeGuardedSchema(ctx context.Context, client guardedSchemaInstaller, re
 		if prior == nil {
 			continue
 		}
-		if prior.Outcome == "complete" {
-			outcome = prior
-			return nil
+		if prior.Destination != guard.destination {
+			return fmt.Errorf("schema receipt has a different or unknown BloodHound destination")
 		}
-		outcome = prior
+		if prior.Outcome == "complete" {
+			return guard.bind()
+		}
 		return schemaFailureFromGuardedOutcome(prior)
 	}
+	if native, ok := client.(*bloodhound.Client); ok {
+		client, err = guardedAttemptClient(native, dbPath)
+		if err != nil {
+			return err
+		}
+	}
+	if err := guard.bind(); err != nil {
+		return err
+	}
+	outcome := &guardedUploadOutcome{Destination: guard.destination, SchemaVersion: guardedQueryOutcomeVersion, ReceiverOperationID: receiver, Mode: "bloodhound-schema"}
+	defer func() {
+		outcome = buildGuardedUploadOutcome(outcome, runErr)
+		runErr = errors.Join(runErr, writeGuardedJSON(guardedSchemaReceiptPath(dbPath, receiver), outcome))
+	}()
 	receipt, err := client.UploadSchemaReceipt(ctx, receiver)
 	if err != nil {
 		return err
@@ -86,11 +96,11 @@ func executeGuardedSchema(ctx context.Context, client guardedSchemaInstaller, re
 	if receipt == nil {
 		return fmt.Errorf("schema upload returned no receipt")
 	}
-	if receipt.ReceiverOperationID != receiver || receipt.Mode != "bloodhound-schema" {
+	if receipt.Destination != guard.destination || receipt.ReceiverOperationID != receiver || receipt.Mode != "bloodhound-schema" {
 		return fmt.Errorf("schema receipt receiver or operation identity mismatch")
 	}
 	outcome = &guardedUploadOutcome{
-		SchemaVersion: guardedQueryOutcomeVersion, ReceiverOperationID: receiver, Mode: receipt.Mode,
+		Destination: guard.destination, SchemaVersion: guardedQueryOutcomeVersion, ReceiverOperationID: receiver, Mode: receipt.Mode,
 		Stage: receipt.Stage, HTTPStatus: receipt.HTTPStatus, Outcome: "complete",
 	}
 	return nil

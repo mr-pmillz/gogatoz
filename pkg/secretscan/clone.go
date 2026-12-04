@@ -24,6 +24,7 @@ func CloneDestPath(outputDir, pathWithNamespace string) string {
 func CloneProject(ctx context.Context, httpURL, token, destPath string, depth int) error {
 	cloneURL := httpURL
 	args := make([]string, 0, 8)
+	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	if token != "" {
 		if strings.ContainsAny(token, "\x00\r\n") {
 			return fmt.Errorf("GitLab token must be one line")
@@ -41,7 +42,10 @@ func CloneProject(ctx context.Context, httpURL, token, destPath string, depth in
 			return err
 		}
 		defer cleanup()
-		args = append(args, "-c", helper)
+		// Git evaluates helper commands in a shell. Keep the path in a quoted
+		// variable so even a temporary directory containing spaces is literal.
+		env = append(env, "GOGATOZ_GIT_CREDENTIAL_HELPER="+filepath.ToSlash(helper))
+		args = append(args, "-c", "credential.helper=", "-c", `credential.helper=!exec "$GOGATOZ_GIT_CREDENTIAL_HELPER"`)
 	}
 
 	if err := os.MkdirAll(filepath.Dir(destPath), 0o750); err != nil {
@@ -55,7 +59,7 @@ func CloneProject(ctx context.Context, httpURL, token, destPath string, depth in
 	args = append(args, cloneURL, destPath)
 
 	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = env
 	if out, err := cmd.CombinedOutput(); err != nil {
 		// Sanitize output to avoid leaking token
 		sanitized := sanitizeOutput(string(out), token)
@@ -92,7 +96,7 @@ printf '\n'
 	if err := os.WriteFile(helperPath, []byte(helperScript), 0o700); err != nil {
 		return fail(fmt.Errorf("write private Git credential helper: %w", err))
 	}
-	return "credential.helper=" + helperPath, cleanup, nil
+	return helperPath, cleanup, nil
 }
 
 // DiscoverRepos walks a directory tree and returns paths to directories

@@ -217,6 +217,9 @@ func readEnumerateJSONL(reader *bufio.Reader) ([]enumerate.Result, error) {
 		}
 		for more {
 			line, more, err = reader.ReadLine()
+			if err == io.EOF {
+				break
+			}
 			if err != nil {
 				return nil, fmt.Errorf("read JSONL: %w", err)
 			}

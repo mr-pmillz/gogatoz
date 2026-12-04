@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -20,6 +19,7 @@ const maxGuardedUploadBytes = 256 << 20
 
 // phasedUploader provides exact native staged-upload identity with no implicit retry.
 type phasedUploader interface {
+	DestinationID() string
 	StartUpload(ctx context.Context, receiver, zipPath string) (*bloodhound.UploadReceipt, error)
 	UploadFile(ctx context.Context, prior *bloodhound.UploadReceipt, zipPath string) (*bloodhound.UploadReceipt, error)
 	EndUpload(ctx context.Context, prior *bloodhound.UploadReceipt) (*bloodhound.UploadReceipt, error)
@@ -33,6 +33,7 @@ type guardedUploadStore interface {
 
 // guardedUploadOutcome is a bounded record containing no archive bytes, headers or response payloads.
 type guardedUploadOutcome struct {
+	Destination         string                  `json:"destination_sha256,omitempty"`
 	SchemaVersion       string                  `json:"schema_version"`
 	ReceiverOperationID string                  `json:"receiver_operation_id"`
 	Mode                string                  `json:"mode"`
@@ -66,7 +67,13 @@ func executeGuardedUpload(ctx context.Context, client phasedUploader, receiver, 
 		return fmt.Errorf("freeze upload archive: %w", err)
 	}
 	receiptPath := guardedUploadReceiptPath(dbPath, receiver)
+	guard, err := lockGuardedReceiver(ctx, dbPath, receiver, client.DestinationID())
+	if err != nil {
+		return err
+	}
+	defer guard.Close()
 	summary := &guardedUploadOutcome{
+		Destination:         guard.destination,
 		SchemaVersion:       guardedQueryOutcomeVersion,
 		ReceiverOperationID: receiver,
 		Mode:                "bloodhound-upload",
@@ -74,33 +81,24 @@ func executeGuardedUpload(ctx context.Context, client phasedUploader, receiver, 
 		ZipBytes:            frozen.bytes,
 		ZipSHA256:           frozen.sha256,
 	}
-	defer func() {
-		summary = buildGuardedUploadOutcome(summary, runErr)
-		runErr = errors.Join(runErr, writeGuardedJSON(receiptPath, summary))
-	}()
 	priorAttempt, err := readGuardedUploadAttempt(receiptPath, legacyGuardedUploadReceiptPath(dbPath), receiver)
 	if err != nil {
 		return err
 	}
-	current, err := receipts.GetBloodHoundUploadReceipt(ctx, receiver)
+	current, err := loadAcceptedUpload(ctx, receipts, summary, frozen)
 	if err != nil {
-		return fmt.Errorf("read upload receipt: %w", err)
-	}
-	if current != nil {
-		if err := immutableUploadArchive(*current, frozen); err != nil {
-			return err
-		}
-		summary.NativeJobID = current.NativeJobID
-		summary.Stage = current.Stage
-		summary.ZipBytes = current.ZipBytes
-		summary.ZipSHA256 = current.ZipSHA256
-		summary.HTTPStatus = current.HTTPStatus
-	} else {
-		current = &store.BloodHoundUploadReceipt{ReceiverOperationID: receiver}
+		return err
 	}
 	if err := applyGuardedUploadAttempt(priorAttempt, summary, current); err != nil {
 		return err
 	}
+	if err := guard.bind(); err != nil {
+		return err
+	}
+	defer func() {
+		summary = buildGuardedUploadOutcome(summary, runErr)
+		runErr = errors.Join(runErr, writeGuardedJSON(receiptPath, summary))
+	}()
 	for current.Stage != string(bloodhound.UploadStageEndAccepted) {
 		attempt, failureStage, err := nextGuardedUploadAttempt(current.Stage)
 		if err != nil {
@@ -136,6 +134,24 @@ func executeGuardedUpload(ctx context.Context, client phasedUploader, receiver, 
 	return nil
 }
 
+func loadAcceptedUpload(ctx context.Context, receipts guardedUploadStore, summary *guardedUploadOutcome, frozen frozenArchive) (*store.BloodHoundUploadReceipt, error) {
+	current, err := receipts.GetBloodHoundUploadReceipt(ctx, summary.ReceiverOperationID)
+	if err != nil {
+		return nil, fmt.Errorf("read upload receipt: %w", err)
+	}
+	if current == nil {
+		return &store.BloodHoundUploadReceipt{ReceiverOperationID: summary.ReceiverOperationID, Destination: summary.Destination}, nil
+	}
+	if current.Destination != summary.Destination {
+		return nil, fmt.Errorf("upload receipt has a different or unknown BloodHound destination")
+	}
+	if err := immutableUploadArchive(*current, frozen); err != nil {
+		return nil, err
+	}
+	summary.NativeJobID, summary.Stage, summary.HTTPStatus = current.NativeJobID, current.Stage, current.HTTPStatus
+	return current, nil
+}
+
 // readGuardedUploadAttempt reads current receiver evidence and conservatively recovers same-receiver legacy uncertainty.
 func readGuardedUploadAttempt(path, legacyPath, receiver string) (*guardedUploadOutcome, error) {
 	contents, err := os.ReadFile(path)
@@ -162,9 +178,6 @@ func readGuardedUploadAttempt(path, legacyPath, receiver string) (*guardedUpload
 	}
 	if prior.UnverifiedStage == "" {
 		prior.UnverifiedStage = legacyGuardedUploadAttempt(&prior)
-	}
-	if prior.UnverifiedStage == "" {
-		return nil, nil
 	}
 	return &prior, nil
 }
@@ -204,7 +217,23 @@ func applyGuardedUploadAttempt(prior, summary *guardedUploadOutcome, current *st
 	if prior == nil {
 		return nil
 	}
+	if prior.Destination != summary.Destination {
+		return fmt.Errorf("upload checkpoint has a different or unknown BloodHound destination")
+	}
+	if prior.SchemaVersion != guardedQueryOutcomeVersion || prior.Mode != summary.Mode ||
+		prior.ZipBytes != summary.ZipBytes || prior.ZipSHA256 != summary.ZipSHA256 {
+		return fmt.Errorf("upload checkpoint does not match the frozen archive or operation")
+	}
 	accepted := guardedAcceptedUploadOrder(current.Stage)
+	if prior.NativeJobID != 0 && prior.NativeJobID != current.NativeJobID || guardedAcceptedUploadOrder(prior.Stage) > accepted {
+		return fmt.Errorf("upload checkpoint is inconsistent with the stored native job")
+	}
+	if prior.UnverifiedStage == "" {
+		if prior.Outcome == "complete" && current.Stage != string(bloodhound.UploadStageEndAccepted) {
+			return fmt.Errorf("completed upload has no matching accepted receipt")
+		}
+		return nil
+	}
 	target, failureStage, known := guardedUploadAttemptOrder(prior.UnverifiedStage)
 	if !known || accepted < 0 {
 		return &bloodhound.UploadError{Stage: bloodhound.UploadStage(current.Stage), Outcome: bloodhound.UploadOutcomeAmbiguous}
@@ -213,15 +242,6 @@ func applyGuardedUploadAttempt(prior, summary *guardedUploadOutcome, current *st
 	if accepted >= target {
 		summary.UnverifiedStage = ""
 		return nil
-	}
-	if prior.SchemaVersion != guardedQueryOutcomeVersion || prior.Mode != "bloodhound-upload" ||
-		prior.ReceiverOperationID != summary.ReceiverOperationID || prior.NativeJobID != current.NativeJobID ||
-		prior.ZipBytes != summary.ZipBytes || prior.ZipSHA256 != summary.ZipSHA256 {
-		kind := bloodhound.UploadOutcomeDefinite
-		if prior.Outcome == "uncertain" {
-			kind = bloodhound.UploadOutcomeAmbiguous
-		}
-		return &bloodhound.UploadError{Stage: failureStage, Outcome: kind}
 	}
 	kind := bloodhound.UploadOutcomeAmbiguous
 	if prior.Error != nil && prior.Error.Kind == bloodhound.UploadOutcomeDefinite {
@@ -297,7 +317,7 @@ func uploadStep(ctx context.Context, client phasedUploader, current *store.Blood
 	if current.NativeJobID <= 0 || immutableUploadArchive(*current, frozen) != nil {
 		return &bloodhound.UploadError{Stage: bloodhound.UploadStageFileAccepted, Outcome: bloodhound.UploadOutcomeDefinite}
 	}
-	prior := &bloodhound.UploadReceipt{ReceiverOperationID: current.ReceiverOperationID, NativeJobID: current.NativeJobID,
+	prior := &bloodhound.UploadReceipt{Destination: current.Destination, ReceiverOperationID: current.ReceiverOperationID, NativeJobID: current.NativeJobID,
 		Stage: bloodhound.UploadStage(current.Stage), ZipBytes: current.ZipBytes, ZipSHA256: current.ZipSHA256, HTTPStatus: current.HTTPStatus}
 	receipt, err := client.UploadFile(ctx, prior, zipPath)
 	if err != nil {
@@ -311,7 +331,7 @@ func endStep(ctx context.Context, client phasedUploader, current *store.BloodHou
 	if current.NativeJobID <= 0 || immutableUploadArchive(*current, frozen) != nil {
 		return &bloodhound.UploadError{Stage: bloodhound.UploadStageEndAccepted, Outcome: bloodhound.UploadOutcomeDefinite}
 	}
-	prior := &bloodhound.UploadReceipt{ReceiverOperationID: current.ReceiverOperationID, NativeJobID: current.NativeJobID,
+	prior := &bloodhound.UploadReceipt{Destination: current.Destination, ReceiverOperationID: current.ReceiverOperationID, NativeJobID: current.NativeJobID,
 		Stage: bloodhound.UploadStage(current.Stage), ZipBytes: current.ZipBytes, ZipSHA256: current.ZipSHA256, HTTPStatus: current.HTTPStatus}
 	receipt, err := client.EndUpload(ctx, prior)
 	if err != nil {
@@ -322,7 +342,7 @@ func endStep(ctx context.Context, client phasedUploader, current *store.BloodHou
 
 // acceptUploadReceipt persists accepted native state before advancing to the next mutation phase.
 func acceptUploadReceipt(ctx context.Context, receiver string, nativeID int64, receipt *bloodhound.UploadReceipt, frozen frozenArchive, receipts guardedUploadStore, summary *guardedUploadOutcome) error {
-	if receipt == nil || receiver != receipt.ReceiverOperationID || (nativeID != 0 && nativeID != receipt.NativeJobID) || receipt.NativeJobID <= 0 {
+	if receipt == nil || summary.Destination != receipt.Destination || receiver != receipt.ReceiverOperationID || (nativeID != 0 && nativeID != receipt.NativeJobID) || receipt.NativeJobID <= 0 {
 		return &bloodhound.UploadError{Stage: bloodhoundUploadStage(receipt), Outcome: bloodhound.UploadOutcomeAmbiguous}
 	}
 	stage := string(receipt.Stage)
@@ -332,7 +352,7 @@ func acceptUploadReceipt(ctx context.Context, receiver string, nativeID int64, r
 	if receipt.ZipBytes != frozen.bytes || receipt.ZipSHA256 != frozen.sha256 {
 		return &bloodhound.UploadError{Stage: receipt.Stage, Outcome: bloodhound.UploadOutcomeDefinite}
 	}
-	r := store.BloodHoundUploadReceipt{ReceiverOperationID: receipt.ReceiverOperationID, NativeJobID: receipt.NativeJobID,
+	r := store.BloodHoundUploadReceipt{Destination: receipt.Destination, ReceiverOperationID: receipt.ReceiverOperationID, NativeJobID: receipt.NativeJobID,
 		Stage: string(receipt.Stage), ZipBytes: receipt.ZipBytes, ZipSHA256: receipt.ZipSHA256, HTTPStatus: receipt.HTTPStatus}
 	switch receipt.Stage {
 	case bloodhound.UploadStageStarted:
@@ -361,17 +381,15 @@ func readGuardedArchive(path string) (frozenArchive, error) {
 		return frozenArchive{}, err
 	}
 	defer file.Close()
-	var buffer bytes.Buffer
-	written, err := io.Copy(&buffer, io.LimitReader(file, int64(maxGuardedUploadBytes)+1))
+	digest := sha256.New()
+	written, err := io.Copy(digest, io.LimitReader(file, int64(maxGuardedUploadBytes)+1))
 	if err != nil {
 		return frozenArchive{}, err
 	}
-	if written > int64(maxGuardedUploadBytes) || buffer.Len() == 0 {
+	if written > int64(maxGuardedUploadBytes) || written == 0 {
 		return frozenArchive{}, &bloodhound.UploadError{Stage: bloodhound.UploadStageStarted, Outcome: bloodhound.UploadOutcomeDefinite}
 	}
-	contents := buffer.Bytes()
-	defer clear(contents)
-	return frozenArchive{bytes: written, sha256: fmt.Sprintf("%x", sha256.Sum256(contents))}, nil
+	return frozenArchive{bytes: written, sha256: fmt.Sprintf("%x", digest.Sum(nil))}, nil
 }
 
 // immutableUploadArchive refuses to resume a native job using any different ZIP metadata.

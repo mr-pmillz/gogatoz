@@ -4,7 +4,6 @@ FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605
 ARG TARGETOS
 ARG TARGETARCH
 ARG GITLEAKS_VERSION=v8.30.1
-ARG TRUFFLEHOG_COMMIT=4ef51f69ca6347aaa76a5e64a87eac9c0c909f71
 WORKDIR /src
 RUN apk add --no-cache git ca-certificates && update-ca-certificates
 # Cache deps
@@ -20,12 +19,13 @@ RUN mkdir -p /out/tools && if [ -x /out/gopath/bin/gitleaks ]; then cp /out/gopa
 FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS trufflehog
 ARG TARGETOS
 ARG TARGETARCH
-ARG TRUFFLEHOG_COMMIT
+ARG TRUFFLEHOG_COMMIT=4ef51f69ca6347aaa76a5e64a87eac9c0c909f71
 RUN apk add --no-cache git ca-certificates
 RUN git init /src/trufflehog && \
     git -C /src/trufflehog remote add origin https://github.com/trufflesecurity/trufflehog.git && \
     git -C /src/trufflehog fetch --depth 1 origin "$TRUFFLEHOG_COMMIT" && \
-    git -C /src/trufflehog checkout --detach FETCH_HEAD
+    git -C /src/trufflehog checkout --detach FETCH_HEAD && \
+    test "$(git -C /src/trufflehog rev-parse HEAD)" = "$TRUFFLEHOG_COMMIT"
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go -C /src/trufflehog build -trimpath -ldflags="-s -w" -o /out/trufflehog .
 
 # Runtime stage

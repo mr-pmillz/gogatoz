@@ -21,7 +21,7 @@ These options are available across all commands (flags override env which overri
 
 - `--gitlab-url` string: Base URL of GitLab instance (default: https://gitlab.com)
 - `--token` string: GitLab Personal Access Token (or env GITLAB_TOKEN)
-- `--token-file` string: `0400`/`0600` regular file containing the GitLab token (or env GOGATOZ_TOKEN_FILE); mutually exclusive with direct token input
+- `--token-file` reads the GitLab token from a private regular file. Use mode `0400` or `0600` on Unix or a private ACL on Windows. Set its path with this flag, `GOGATOZ_TOKEN_FILE` or an explicitly selected config file. Direct token input and file input are mutually exclusive.
 - `--json`: Output JSON instead of text (where supported)
 - `--verbose`, `-v`: Verbose logging
 - Reliability and HTTP tuning:

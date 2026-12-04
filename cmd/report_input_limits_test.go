@@ -34,6 +34,20 @@ func TestLoadFromFileAcceptsSmallJSONArray(t *testing.T) {
 	}
 }
 
+func TestLoadFromFileFinalJSONLWithoutNewline(t *testing.T) {
+	for _, size := range []int{4095, 4096, 4097, 8192, maxEnumerateRecordBytes} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			const prefix = `{"project_id":17,"error":"`
+			const suffix = `"}`
+			input := prefix + strings.Repeat("x", size-len(prefix)-len(suffix)) + suffix
+			results, err := loadFromFile(writeReportInputFixture(t, input))
+			if err != nil || len(results) != 1 || results[0].ProjectID != 17 {
+				t.Fatalf("final record of %d bytes: got %d records, %v", size, len(results), err)
+			}
+		})
+	}
+}
+
 // TestLoadFromFilePreservesArrayResultValues verifies raw records retain native
 // integer and collection types, nested objects, and escaped structural bytes.
 func TestLoadFromFilePreservesArrayResultValues(t *testing.T) {

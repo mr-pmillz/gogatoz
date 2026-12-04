@@ -125,7 +125,13 @@ Results are persisted to the local SQLite database for later querying.`,
 		}
 
 		summary := secretscan.BuildSummary(results)
-		return renderSecretScanOutput(w, results, summary, ssFormat)
+		if err := renderSecretScanOutput(w, results, summary, ssFormat); err != nil {
+			return err
+		}
+		if summary.FailedProjects > 0 {
+			return fmt.Errorf("scan incomplete for %d of %d projects", summary.FailedProjects, summary.TotalProjects)
+		}
+		return nil
 	},
 }
 
@@ -134,7 +140,7 @@ func init() {
 	secretscanCmd.Flags().StringVarP(&ssOutputDir, "output-dir", "o", "", "Directory for cloned repos (required unless --scan-dir)")
 	secretscanCmd.Flags().StringVar(&ssScanners, "scanners", "auto", "Scanners to use: trufflehog,gitleaks,titus or auto (default: auto-detect)")
 	secretscanCmd.Flags().IntVar(&ssConcurrency, "concurrency", 4, "Number of concurrent clone+scan workers")
-	secretscanCmd.Flags().IntVar(&ssCloneDepth, "clone-depth", 1, "Git clone depth (0 for full history)")
+	secretscanCmd.Flags().IntVar(&ssCloneDepth, "clone-depth", 1, "Git clone depth (0 fetches full history). Scanners examine the working tree.")
 	secretscanCmd.Flags().BoolVar(&ssDiscardRepos, "discard-repos-after-scanning", false, "Remove each cloned repo after scanning to save disk space")
 	secretscanCmd.Flags().StringVar(&ssQuery, "query", "", "Search query filter for project discovery")
 	secretscanCmd.Flags().StringVar(&ssVisibility, "visibility", "", "Filter by visibility: public, internal, or private")
@@ -217,6 +223,9 @@ func renderSecretScanText(w io.Writer, results []secretscan.ScanResult, summary 
 
 	// Summary stats
 	fmt.Fprintf(w, "Projects scanned: %d\n", summary.TotalProjects)
+	if summary.FailedProjects > 0 {
+		fmt.Fprintf(w, "Incomplete scans: %d\n", summary.FailedProjects)
+	}
 	fmt.Fprintf(w, "Projects with findings: %d\n", summary.ProjectsWithFindings)
 	fmt.Fprintf(w, "Total secrets found: %d\n", summary.TotalFindings)
 
@@ -230,6 +239,9 @@ func renderSecretScanText(w io.Writer, results []secretscan.ScanResult, summary 
 
 	// Results table
 	if summary.TotalFindings == 0 {
+		if summary.FailedProjects > 0 {
+			return nil
+		}
 		s := pterm.DefaultSection.Sprint("No secrets found")
 		fmt.Fprintln(w, s)
 		return nil

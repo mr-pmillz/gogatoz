@@ -22,11 +22,14 @@ type guardedQueryFake struct {
 	status  int
 }
 
+func (*guardedQueryFake) DestinationID() string { return fixtureDestination }
+
 func (f *guardedQueryFake) InstallSavedQuery(ctx context.Context, receiver string, receipts bloodhound.SavedQueryReceiptStore, query bloodhound.SavedQuery) (*store.BloodHoundQueryReceipt, error) {
 	f.calls++
 	body, _ := json.Marshal(query)
 	id := int64(f.calls)
 	record := store.BloodHoundQueryReceipt{
+		Destination:         fixtureDestination,
 		ReceiverOperationID: receiver, QueryName: query.Name, QuerySHA256: fmt.Sprintf("%x", sha256.Sum256(body)),
 		NewQueryID: &id, HTTPStatus: 201, Outcome: "created",
 	}
@@ -222,5 +225,16 @@ func TestBuildGuardedQueryOutcomeAcceptedDeleteIsPartial(t *testing.T) {
 	}
 	if result.Error == nil || result.Error.Kind != bloodhound.UploadOutcomeDefinite {
 		t.Fatalf("accepted-delete failure classification = %+v, want definite", result.Error)
+	}
+}
+
+func TestGuardedQueryRejectedDeleteHasNoAcceptedProgress(t *testing.T) {
+	status := http.StatusForbidden
+	outcome := &guardedSavedQueryOutcome{Expected: 1, Records: []store.BloodHoundQueryReceipt{{
+		Outcome: "rejected", PreviousDeleteStatus: &status,
+	}}}
+	failure := &bloodhound.SavedQueryFailure{Stage: "delete", Outcome: bloodhound.UploadOutcomeDefinite, Status: status}
+	if got := buildGuardedQueryOutcome(outcome, failure); got.Outcome != "rejected" {
+		t.Fatalf("403 DELETE yielded %q", got.Outcome)
 	}
 }

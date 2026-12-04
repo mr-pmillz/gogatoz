@@ -11,6 +11,7 @@ import (
 
 // SchemaReceipt records the native HTTP evidence for one schema mutation and its receiver UUID.
 type SchemaReceipt struct {
+	Destination         string `json:"destination_sha256"`
 	ReceiverOperationID string `json:"receiver_operation_id"`
 	Mode                string `json:"mode"`
 	Stage               string `json:"stage"`
@@ -20,11 +21,13 @@ type SchemaReceipt struct {
 
 // UploadSchemaReceipt durably fences the exact schema body before one request, then preserves accepted or uncertain evidence.
 func (c *Client) UploadSchemaReceipt(ctx context.Context, receiver string) (*SchemaReceipt, error) {
-	if ctx == nil || !validReceiverOperationID(receiver) || receiver == "" || c == nil || c.AttemptFences == nil {
+	destination := c.DestinationID()
+	if ctx == nil || !validReceiverOperationID(receiver) || destination == "" || c.AttemptFences == nil {
 		return nil, &SavedQueryFailure{Stage: "admission", Outcome: UploadOutcomeDefinite}
 	}
 	digest := sha256.Sum256(SchemaJSON)
 	attempt := MutationAttempt{
+		Destination:   destination,
 		SchemaVersion: mutationAttemptVersion, ReceiverOperationID: receiver, Operation: mutationOperationSchema,
 		Phase: "schema", BodySHA256: hex.EncodeToString(digest[:]), Outcome: mutationAttemptStarted,
 	}
@@ -42,7 +45,7 @@ func (c *Client) UploadSchemaReceipt(ctx context.Context, receiver string) (*Sch
 	}
 	defer response.Body.Close()
 	attempt.HTTPStatus = response.StatusCode
-	receipt := &SchemaReceipt{ReceiverOperationID: receiver, Mode: mutationOperationSchema, Stage: "end-accepted", HTTPStatus: response.StatusCode}
+	receipt := &SchemaReceipt{Destination: destination, ReceiverOperationID: receiver, Mode: mutationOperationSchema, Stage: "end-accepted", HTTPStatus: response.StatusCode}
 	switch {
 	case response.StatusCode == http.StatusNotFound:
 		attempt.Outcome, attempt.Source, receipt.Source = mutationAttemptAccepted, "generic-graph", "generic-graph"
@@ -68,6 +71,7 @@ func schemaReceiptFromAttempt(requested MutationAttempt, prior *MutationAttempt)
 			return nil, &SavedQueryFailure{Stage: "schema", Outcome: UploadOutcomeAmbiguous, Status: prior.HTTPStatus}
 		}
 		return &SchemaReceipt{
+			Destination:         prior.Destination,
 			ReceiverOperationID: prior.ReceiverOperationID, Mode: mutationOperationSchema, Stage: "end-accepted",
 			HTTPStatus: prior.HTTPStatus, Source: prior.Source,
 		}, nil

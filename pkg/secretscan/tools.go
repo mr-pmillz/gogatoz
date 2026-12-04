@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os/exec"
 	"strings"
 )
@@ -195,22 +196,19 @@ func gitleaksScanner() *Scanner {
 }
 
 func runGitleaks(ctx context.Context, repoPath string) ([]SecretFinding, error) {
-	cmd := exec.CommandContext(ctx, "gitleaks", "dir", "--report-format", "json", "--report-path", "/dev/stdout", "--source", repoPath)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	_ = cmd.Run() // gitleaks exits non-zero when secrets found
-
-	return parseGitleaksOutput(stdout.Bytes())
+	cmd := exec.CommandContext(ctx, "gitleaks", "dir", "--exit-code", "0", "--redact=100", "--report-format", "json", "--report-path", "-", "--", repoPath)
+	cmd.Stderr = io.Discard // scanner diagnostics can contain matched input
+	output, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("run gitleaks: %w", err)
+	}
+	return parseGitleaksOutput(output)
 }
 
 // gitleaksResult represents a single Gitleaks finding.
 type gitleaksResult struct {
 	RuleID      string  `json:"RuleID"`
 	Description string  `json:"Description"`
-	Match       string  `json:"Match"`
-	Secret      string  `json:"Secret"` //nolint:gosec // gitleaks finding field, not a credential
 	File        string  `json:"File"`
 	StartLine   int     `json:"StartLine"`
 	Commit      string  `json:"Commit"`
@@ -221,29 +219,23 @@ type gitleaksResult struct {
 }
 
 func parseGitleaksOutput(data []byte) ([]SecretFinding, error) {
-	data = bytes.TrimSpace(data)
-	if len(data) == 0 {
-		return nil, nil
-	}
-
 	var results []gitleaksResult
 	if err := json.Unmarshal(data, &results); err != nil {
 		return nil, fmt.Errorf("parse gitleaks JSON: %w", err)
 	}
+	if results == nil {
+		return nil, fmt.Errorf("gitleaks report must contain an array")
+	}
 
 	findings := make([]SecretFinding, 0, len(results))
 	for _, r := range results {
-		secret := r.Secret
-		if secret == "" {
-			secret = r.Match
-		}
 		findings = append(findings, SecretFinding{
 			Scanner:     "gitleaks",
 			RuleID:      r.RuleID,
 			Description: r.Description,
 			File:        r.File,
 			Line:        r.StartLine,
-			Secret:      secret,
+			Secret:      "****",
 			Entropy:     r.Entropy,
 			Commit:      r.Commit,
 			Author:      r.Author,

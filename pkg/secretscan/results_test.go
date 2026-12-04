@@ -57,7 +57,7 @@ func TestBuildSummary(t *testing.T) {
 				{Scanner: "trufflehog", Severity: "LOW"},
 			},
 		},
-		{FindingsCount: 0},
+		{FindingsCount: 0, Error: "scanner failed"},
 		{
 			FindingsCount: 1,
 			Findings: []SecretFinding{
@@ -67,6 +67,9 @@ func TestBuildSummary(t *testing.T) {
 	}
 
 	s := BuildSummary(results)
+	if s.FailedProjects != 1 {
+		t.Errorf("FailedProjects = %d, want 1", s.FailedProjects)
+	}
 
 	if s.TotalProjects != 3 {
 		t.Errorf("TotalProjects = %d, want 3", s.TotalProjects)

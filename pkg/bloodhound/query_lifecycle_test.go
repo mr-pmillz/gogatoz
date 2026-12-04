@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/mr-pmillz/gogatoz/pkg/store"
@@ -30,6 +32,135 @@ func lifecycleReceiptStore(t *testing.T) *store.Store {
 
 // lifecycleReceiver returns a canonical synthetic receiver UUID, not a credential.
 func lifecycleReceiver() string { return "123e4567-e89b-42d3-a456-426614174000" }
+
+func TestInstallSavedQueryRecoversAcceptedFirstCreate(t *testing.T) {
+	db := &failingQueryOutcomeStore{Store: lifecycleReceiptStore(t), failOutcome: "created"}
+	client := NewClient("https://bloodhound.invalid", &BearerAuth{Token: "fixture"})
+	schemaFenceFixture(t, client, t.TempDir())
+	var methods []string
+	client.HTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		methods = append(methods, r.Method)
+		if r.Method == http.MethodGet {
+			return savedQueryFixtureResponse(http.StatusOK, `{"data":[]}`), nil
+		}
+		return savedQueryFixtureResponse(http.StatusCreated, `{"data":{"id":21}}`), nil
+	})}
+	query := SavedQuery{Name: "first query", Query: "RETURN 1"}
+	if _, err := client.InstallSavedQuery(t.Context(), lifecycleReceiver(), db, query); err == nil {
+		t.Fatal("expected final receipt write to fail")
+	}
+	db.failOutcome = ""
+	got, err := client.InstallSavedQuery(t.Context(), lifecycleReceiver(), db, query)
+	if err != nil || got == nil || got.NewQueryID == nil || *got.NewQueryID != 21 || fmt.Sprint(methods) != "[GET POST]" {
+		t.Fatalf("recover first create: %+v, %v, requests %v", got, err, methods)
+	}
+	other := *client
+	other.BaseURL += "/different-instance"
+	if _, err := other.InstallSavedQuery(t.Context(), lifecycleReceiver(), db, query); err == nil || len(methods) != 2 {
+		t.Fatal("query receipt crossed destinations")
+	}
+}
+
+// Both callers observe the empty table and commit their pending rows before
+// either is allowed to reserve the native deletion.
+type simultaneousQueryIntents struct {
+	*store.Store
+	reads, writes sync.WaitGroup
+	readers       atomic.Int32
+	mu            sync.Mutex
+}
+
+func (s *simultaneousQueryIntents) GetBloodHoundQueryReceipt(ctx context.Context, receiver, name string) (*store.BloodHoundQueryReceipt, error) {
+	s.mu.Lock()
+	row, err := s.Store.GetBloodHoundQueryReceipt(ctx, receiver, name)
+	s.mu.Unlock()
+	if s.readers.Add(1) <= 2 {
+		s.reads.Done()
+		s.reads.Wait()
+	}
+	return row, err
+}
+
+func (s *simultaneousQueryIntents) AppendBloodHoundQueryReceipt(ctx context.Context, row store.BloodHoundQueryReceipt) error {
+	s.mu.Lock()
+	err := s.Store.AppendBloodHoundQueryReceipt(ctx, row)
+	s.mu.Unlock()
+	if row.Outcome == "pending" {
+		s.writes.Done()
+		s.writes.Wait()
+	}
+	return err
+}
+
+func TestInstallSavedQueryConcurrentIntentsSendOneDelete(t *testing.T) {
+	receipts := &simultaneousQueryIntents{Store: lifecycleReceiptStore(t)}
+	receipts.reads.Add(2)
+	receipts.writes.Add(2)
+	query := SavedQuery{Name: "shared name", Query: "RETURN 1"}
+	client := NewClient("https://bloodhound.invalid", &BearerAuth{Token: "fixture"})
+	schemaFenceFixture(t, client, t.TempDir())
+	var deletes, creates atomic.Int32
+	client.HTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.Method {
+		case http.MethodGet:
+			return savedQueryFixtureResponse(200, `{"data":[{"id":17,"name":"shared name"}]}`), nil
+		case http.MethodDelete:
+			deletes.Add(1)
+			return savedQueryFixtureResponse(204, ""), nil
+		default:
+			creates.Add(1)
+			return savedQueryFixtureResponse(201, `{"data":{"id":21}}`), nil
+		}
+	})}
+	var callers sync.WaitGroup
+	for range 2 {
+		callers.Go(func() { _, _ = client.InstallSavedQuery(t.Context(), lifecycleReceiver(), receipts, query) })
+	}
+	callers.Wait()
+	got, err := client.InstallSavedQuery(t.Context(), lifecycleReceiver(), receipts, query)
+	if err != nil || got == nil || got.Outcome != "created" || deletes.Load() != 1 || creates.Load() != 1 {
+		t.Fatalf("result %+v, error %v, %d DELETE and %d POST", got, err, deletes.Load(), creates.Load())
+	}
+}
+
+func TestLookupSavedQueryUsesFilterAndPagination(t *testing.T) {
+	const name = "Fixture: A & B"
+	for _, tc := range []struct {
+		name             string
+		later, duplicate bool
+	}{
+		{name: "exact filter"}, {name: "later page", later: true}, {name: "duplicate on later page", later: true, duplicate: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := NewClient("https://bloodhound.invalid", &BearerAuth{Token: "fixture"})
+			client.HTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				q := r.URL.Query()
+				if r.Method != http.MethodGet || q.Get("limit") != "2" || q.Get("name") != "eq:"+name {
+					t.Fatalf("unexpected lookup: %s %s", r.Method, r.URL)
+				}
+				if q.Get("skip") == "0" && tc.later {
+					first := "unrelated"
+					if tc.duplicate {
+						first = name
+					}
+					return savedQueryFixtureResponse(200, fmt.Sprintf(`{"count":3,"data":[{"id":1,"name":%q},{"id":2,"name":"other"}]}`, first)), nil
+				}
+				if tc.later && q.Get("skip") != "2" {
+					t.Fatal("incorrect page offset")
+				}
+				return savedQueryFixtureResponse(200, `{"data":[{"id":3,"name":"Fixture: A & B"}]}`), nil
+			})}
+			id, err := client.lookupSavedQueryID(t.Context(), name)
+			if tc.duplicate {
+				if err == nil {
+					t.Fatal("ambiguous match accepted")
+				}
+			} else if err != nil || id == nil || *id != 3 {
+				t.Fatalf("lookup = %v, %v", id, err)
+			}
+		})
+	}
+}
 
 // TestInstallSavedQueryPreservesNativeIdentityAndNeverReplays tests accepted lookup, delete and create exactly once.
 func TestInstallSavedQueryPreservesNativeIdentityAndNeverReplays(t *testing.T) {
@@ -88,12 +219,6 @@ func TestInstallSavedQueryResumesOnlyAcceptedDelete(t *testing.T) {
 	query := SavedQuery{Name: "Resume query", Query: "MATCH (n)", Description: "fixture"}
 	digest, _ := json.Marshal(query)
 	oldID, deleteStatus := int64(17), 204
-	if err := database.AppendBloodHoundQueryReceipt(context.Background(), store.BloodHoundQueryReceipt{
-		ReceiverOperationID: receiver, QueryName: query.Name, QuerySHA256: fmt.Sprintf("%x", sha256.Sum256(digest)),
-		PreviousQueryID: &oldID, PreviousDeleteStatus: &deleteStatus, Outcome: "deleted", HTTPStatus: deleteStatus,
-	}); err != nil {
-		t.Fatal(err)
-	}
 	calls := 0
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
@@ -105,6 +230,12 @@ func TestInstallSavedQueryResumesOnlyAcceptedDelete(t *testing.T) {
 	defer server.Close()
 	client := &Client{BaseURL: server.URL, HTTPClient: server.Client(), Auth: &BearerAuth{Token: "fixture"}}
 	schemaFenceFixture(t, client, t.TempDir())
+	if err := database.AppendBloodHoundQueryReceipt(context.Background(), store.BloodHoundQueryReceipt{
+		Destination: client.DestinationID(), ReceiverOperationID: receiver, QueryName: query.Name, QuerySHA256: fmt.Sprintf("%x", sha256.Sum256(digest)),
+		PreviousQueryID: &oldID, PreviousDeleteStatus: &deleteStatus, Outcome: "deleted", HTTPStatus: deleteStatus,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	result, err := client.InstallSavedQuery(context.Background(), receiver, database, query)
 	if err == nil {
 		t.Fatal("server-induced ambiguous outcome was accepted as success")
@@ -129,6 +260,9 @@ func TestInstallSavedQueryStopsAfterLookupFailure(t *testing.T) {
 	calls := 0
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
+		if r.Method != http.MethodGet {
+			t.Errorf("failed lookup led to %s", r.Method)
+		}
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	defer server.Close()
@@ -141,8 +275,8 @@ func TestInstallSavedQueryStopsAfterLookupFailure(t *testing.T) {
 	if _, err := client.InstallSavedQuery(context.Background(), lifecycleReceiver(), database, query); err == nil {
 		t.Fatal("bad catalog response was replayed")
 	}
-	if calls != 1 {
-		t.Fatalf("lookup error replayed external mutation-capable requests: %d", calls)
+	if calls != 2 {
+		t.Fatalf("expected two read-only lookups, got %d", calls)
 	}
 }
 
@@ -312,6 +446,7 @@ func TestInstallSavedQueryDurablyFencesAmbiguousCreateAfterDelete(t *testing.T) 
 	oldID, deleteStatus := int64(17), http.StatusNoContent
 	if err := database.AppendBloodHoundQueryReceipt(context.Background(), store.BloodHoundQueryReceipt{
 		ReceiverOperationID:  receiver,
+		Destination:          NewClient("https://bloodhound.invalid", nil).DestinationID(),
 		QueryName:            query.Name,
 		QuerySHA256:          fmt.Sprintf("%x", sha256.Sum256(encoded)),
 		PreviousQueryID:      &oldID,
@@ -431,7 +566,8 @@ func TestInstallSavedQueryAcceptedCreateSurvivesOutcomePersistenceFailure(t *tes
 		if strings.Contains(document, "do not persist this body") || strings.Contains(document, "MATCH (n) RETURN n") || strings.Contains(document, "fixture") {
 			t.Fatalf("saved-query fence contains credentials or request body: %s", document)
 		}
-		for _, required := range []string{`"query_name":"Accepted create recovery"`, `"phase":"create"`, `"body_sha256"`} {
+		phase := strings.TrimSuffix(entry.Name(), ".json")
+		for _, required := range []string{`"query_name":"Accepted create recovery"`, `"phase":"` + phase + `"`, `"body_sha256"`} {
 			if !strings.Contains(document, required) {
 				t.Fatalf("saved-query fence lacks %s: %s", required, document)
 			}
@@ -440,8 +576,8 @@ func TestInstallSavedQueryAcceptedCreateSurvivesOutcomePersistenceFailure(t *tes
 	}); err != nil {
 		t.Fatalf("inspect saved-query fences: %v", err)
 	}
-	if fences != 1 {
-		t.Fatalf("saved-query fence documents = %d, want 1", fences)
+	if fences != 2 {
+		t.Fatalf("saved-query fence documents = %d, want 2", fences)
 	}
 }
 
@@ -492,15 +628,16 @@ func TestInstallSavedQueryUnavailableCreateFencePreventsPost(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldID, deleteStatus := int64(17), http.StatusNoContent
+	calls := 0
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++ }))
+	defer server.Close()
 	if err := database.AppendBloodHoundQueryReceipt(context.Background(), store.BloodHoundQueryReceipt{
 		ReceiverOperationID: lifecycleReceiver(), QueryName: query.Name, QuerySHA256: fmt.Sprintf("%x", sha256.Sum256(encoded)),
+		Destination:     NewClient(server.URL, nil).DestinationID(),
 		PreviousQueryID: &oldID, PreviousDeleteStatus: &deleteStatus, Outcome: "deleted", HTTPStatus: deleteStatus,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	calls := 0
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++ }))
-	defer server.Close()
 	root := filepath.Join(t.TempDir(), "not-a-directory")
 	if err := os.WriteFile(root, []byte("fixture"), 0o600); err != nil {
 		t.Fatal(err)

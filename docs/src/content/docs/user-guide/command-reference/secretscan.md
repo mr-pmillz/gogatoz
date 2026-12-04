@@ -71,7 +71,7 @@ gogatoz secretscan --query "" -o ./scan-results
 gogatoz secretscan --query "deploy" --scanners trufflehog -o ./scan-results
 ```
 
-### Full git history (not just HEAD)
+### Retain a full clone
 
 ```bash
 gogatoz secretscan --query "" --clone-depth 0 -o ./scan-results
@@ -116,7 +116,7 @@ gogatoz secretscan \
 
 | Feature | `enumerate` | `secretscan` |
 |---------|------------|--------------|
-| Scans | CI config (`.gitlab-ci.yml`) | Full git history |
+| Scans | CI config (`.gitlab-ci.yml`) | Files in the working tree |
 | Finds | CI/CD misconfigurations | Hardcoded secrets in code |
 | Requires clone | No (API only) | Yes (clones repos) |
 | Tools | Built-in rules engine | TruffleHog, Gitleaks, Titus |
@@ -128,5 +128,6 @@ These commands are complementary -- use both for full coverage.
 
 - The `--scanners auto` mode probes your PATH for available tools and runs all that are found.
 - Use `--discard-repos-after-scanning` when disk space is limited. Results are written to stdout/file before repos are removed.
-- The `--clone-depth 0` flag clones full git history, which is slower but catches secrets in old commits.
+- The `--clone-depth 0` flag fetches commit history for the retained clone. At every depth, scanners examine files in the current working tree. Files removed in earlier revisions are outside this scan.
+- Gitleaks redacts matched values before returning its report. Rule IDs, file paths and line numbers identify findings for remediation. The CLI writes partial results and exits with an error if any project scan fails.
 - Respect GitLab rate limits when scanning many projects. Use `--concurrency` and the global rate/retry flags to tune throughput.

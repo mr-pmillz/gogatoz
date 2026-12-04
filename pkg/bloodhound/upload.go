@@ -44,6 +44,7 @@ const (
 
 // UploadReceipt records only verifiable progress and immutable upload identity metadata.
 type UploadReceipt struct {
+	Destination         string      `json:"destination_sha256"`
 	ReceiverOperationID string      `json:"receiver_operation_id"`
 	NativeJobID         int64       `json:"native_job_id"`
 	Stage               UploadStage `json:"stage"`
@@ -70,7 +71,8 @@ func (c *Client) StartUpload(
 	receiverOperationID string,
 	zipPath string,
 ) (*UploadReceipt, error) {
-	if !validReceiverOperationID(receiverOperationID) {
+	destination := c.DestinationID()
+	if !validReceiverOperationID(receiverOperationID) || destination == "" {
 		return nil, newUploadError(UploadStageStarted, UploadOutcomeAmbiguous)
 	}
 
@@ -103,6 +105,7 @@ func (c *Client) StartUpload(
 	}
 
 	return &UploadReceipt{
+		Destination:         destination,
 		ReceiverOperationID: receiverOperationID,
 		NativeJobID:         result.Data.ID,
 		Stage:               UploadStageStarted,
@@ -119,7 +122,7 @@ func (c *Client) UploadFile(
 	prior *UploadReceipt,
 	zipPath string,
 ) (*UploadReceipt, error) {
-	if !validUploadReceipt(prior, UploadStageStarted) {
+	if !validUploadReceipt(prior, UploadStageStarted) || prior.Destination == "" || prior.Destination != c.DestinationID() {
 		return nil, newUploadError(UploadStageFileAccepted, UploadOutcomeAmbiguous)
 	}
 
@@ -165,7 +168,7 @@ func (c *Client) EndUpload(
 	ctx context.Context,
 	prior *UploadReceipt,
 ) (*UploadReceipt, error) {
-	if !validUploadReceipt(prior, UploadStageFileAccepted) {
+	if !validUploadReceipt(prior, UploadStageFileAccepted) || prior.Destination == "" || prior.Destination != c.DestinationID() {
 		return nil, newUploadError(UploadStageEndAccepted, UploadOutcomeAmbiguous)
 	}
 
@@ -303,7 +306,7 @@ func (c *Client) doUploadAttempt(
 		return nil, errors.New("upload authentication is unavailable")
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+path, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.BaseURL, "/")+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}

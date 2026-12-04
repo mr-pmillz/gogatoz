@@ -51,16 +51,6 @@ Examples:
 		if guarded && !validGuardedReceiver(bhReceiverOperationID) {
 			return fmt.Errorf("receiver-operation-id must be a nonempty lowercase canonical UUID")
 		}
-		var err error
-		bhTokenID, err = resolveBloodhoundCredential("token-id", guarded)
-		if err != nil {
-			return err
-		}
-		bhTokenKey, err = resolveBloodhoundCredential("token-key", guarded)
-		if err != nil {
-			return err
-		}
-
 		if !noDB {
 			dbPath = strings.TrimSpace(viper.GetString("db"))
 			if dbPath == "" {
@@ -147,6 +137,9 @@ var bhUploadCmd = &cobra.Command{
 		}
 		tmpPath := tmpFile.Name()
 		defer os.Remove(tmpPath)
+		if err := tmpFile.Close(); err != nil {
+			return fmt.Errorf("close temp file: %w", err)
+		}
 
 		if err := bloodhound.Export(b, tmpPath); err != nil {
 			return fmt.Errorf("export: %w", err)
@@ -271,38 +264,28 @@ func resolveBloodhoundCredential(name string, guarded bool) (string, error) {
 	if path == "" {
 		return "", fmt.Errorf("receiver-aware BloodHound operations require --%s-file", name)
 	}
-	info, err := os.Lstat(path)
-	if err != nil {
-		return "", fmt.Errorf("inspect guarded --%s-file: %w", name, err)
-	}
-	permissions := info.Mode().Perm()
-	if !info.Mode().IsRegular() || permissions != 0o400 && permissions != 0o600 {
-		return "", fmt.Errorf("guarded --%s-file must be a regular 0400 or 0600 file", name)
-	}
 	return resolveCredentialValue(name, path, "")
 }
 
 // bhAuth constructs guarded HMAC auth only from private files and retains legacy direct or bearer compatibility.
 func bhAuth() (bloodhound.Authenticator, error) {
-	if bhReceiverOperationID != "" {
-		if !validGuardedReceiver(bhReceiverOperationID) {
-			return nil, fmt.Errorf("receiver-operation-id must be a nonempty lowercase canonical UUID")
-		}
-		tokenID, err := resolveBloodhoundCredential("token-id", true)
-		if err != nil {
-			return nil, err
-		}
-		tokenKey, err := resolveBloodhoundCredential("token-key", true)
-		if err != nil {
-			return nil, err
-		}
+	guarded := bhReceiverOperationID != ""
+	if guarded && !validGuardedReceiver(bhReceiverOperationID) {
+		return nil, fmt.Errorf("receiver-operation-id must be a nonempty lowercase canonical UUID")
+	}
+	tokenID, err := resolveBloodhoundCredential("token-id", guarded)
+	if err != nil {
+		return nil, err
+	}
+	tokenKey, err := resolveBloodhoundCredential("token-key", guarded)
+	if err != nil {
+		return nil, err
+	}
+	if tokenID != "" && tokenKey != "" {
 		return &bloodhound.HMACAuth{TokenID: tokenID, TokenKey: tokenKey}, nil
 	}
-	if bhTokenID != "" && bhTokenKey != "" {
-		return &bloodhound.HMACAuth{TokenID: bhTokenID, TokenKey: bhTokenKey}, nil
-	}
-	if bhTokenID != "" {
-		return &bloodhound.BearerAuth{Token: bhTokenID}, nil
+	if tokenID != "" {
+		return &bloodhound.BearerAuth{Token: tokenID}, nil
 	}
 	return nil, fmt.Errorf("BloodHound credentials required: set --token-id/--token-key or private credential files")
 }
@@ -462,8 +445,8 @@ func init() {
 	bloodhoundCmd.PersistentFlags().StringVar(&bhTokenID, "token-id", "", "BloodHound-CE API token ID (env: GOGATOZ_BH_TOKEN_ID)")
 	bloodhoundCmd.PersistentFlags().StringVar(&bhTokenKey, "token-key", "", "BloodHound-CE API token key (env: GOGATOZ_BH_TOKEN_KEY)")
 	bloodhoundCmd.PersistentFlags().StringVar(&bhReceiverOperationID, "receiver-operation-id", "", "Stable receiver UUID for a phased admitted BloodHound operation (no credential)")
-	bloodhoundCmd.PersistentFlags().StringVar(&bhTokenIDFile, "token-id-file", "", "Path to a 0400/0600 file containing the BloodHound-CE API token ID")
-	bloodhoundCmd.PersistentFlags().StringVar(&bhTokenKeyFile, "token-key-file", "", "Path to a 0400/0600 file containing the BloodHound-CE API token key")
+	bloodhoundCmd.PersistentFlags().StringVar(&bhTokenIDFile, "token-id-file", "", "Private BloodHound-CE token ID file (0400/0600 on Unix, private ACL on Windows)")
+	bloodhoundCmd.PersistentFlags().StringVar(&bhTokenKeyFile, "token-key-file", "", "Private BloodHound-CE token key file (0400/0600 on Unix, private ACL on Windows)")
 	_ = viper.BindEnv("bh-url", "GOGATOZ_BH_URL")
 	_ = viper.BindEnv("bh-token-id", "GOGATOZ_BH_TOKEN_ID")
 	_ = viper.BindEnv("bh-token-key", "GOGATOZ_BH_TOKEN_KEY")

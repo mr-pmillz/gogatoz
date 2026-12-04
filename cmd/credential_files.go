@@ -3,7 +3,6 @@ package cmd
 import (
 	"fmt"
 	"io"
-	"os"
 	"strings"
 )
 
@@ -20,14 +19,7 @@ func resolveCredentialValue(name, path, direct string) (string, error) {
 	if direct != "" {
 		return "", fmt.Errorf("direct %s value and --%s-file cannot be combined", name, name)
 	}
-	info, err := os.Lstat(path)
-	if err != nil {
-		return "", fmt.Errorf("inspect --%s-file: %w", name, err)
-	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
-		return "", fmt.Errorf("--%s-file must be a regular file with no group or other permissions", name)
-	}
-	file, err := os.Open(path) //nolint:gosec // the caller deliberately selects this file; it is validated and bounded here
+	file, err := openPrivateCredential(path)
 	if err != nil {
 		return "", fmt.Errorf("open --%s-file: %w", name, err)
 	}

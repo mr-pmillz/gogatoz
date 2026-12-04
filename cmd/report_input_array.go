@@ -63,6 +63,7 @@ func decodeEnumerateJSONArray(reader *bufio.Reader) ([]enumerate.Result, error) 
 	}
 
 	results := make([]enumerate.Result, 0)
+	var raw json.RawMessage
 	for {
 		if err := skipEnumerateJSONWhitespace(reader); err != nil {
 			return nil, fmt.Errorf("close JSON array: %w", err)
@@ -83,7 +84,7 @@ func decodeEnumerateJSONArray(reader *bufio.Reader) ([]enumerate.Result, error) 
 		if err := reader.UnreadByte(); err != nil {
 			return nil, fmt.Errorf("decode JSON array item: %w", err)
 		}
-		raw, err := readEnumerateArrayRecord(reader)
+		raw, err = readEnumerateArrayRecord(reader, raw[:0])
 		if err != nil {
 			return nil, fmt.Errorf("decode JSON array item: %w", err)
 		}
@@ -145,8 +146,7 @@ func finishEnumerateJSONArray(reader *bufio.Reader, results []enumerate.Result) 
 
 // readEnumerateArrayRecord extracts exactly one raw JSON value and rejects its
 // first byte beyond 1 MiB, including unterminated strings and composite values.
-func readEnumerateArrayRecord(reader *bufio.Reader) (json.RawMessage, error) {
-	raw := make(json.RawMessage, 0, 64<<10)
+func readEnumerateArrayRecord(reader *bufio.Reader, raw json.RawMessage) (json.RawMessage, error) {
 	appendByte := func(value byte) error {
 		if len(raw) >= maxEnumerateRecordBytes {
 			return fmt.Errorf("enumerate array record exceeds %d bytes", maxEnumerateRecordBytes)

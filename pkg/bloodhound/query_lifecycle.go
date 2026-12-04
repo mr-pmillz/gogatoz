@@ -52,24 +52,6 @@ func validatedSavedQueryBody(saved SavedQuery) ([]byte, error) {
 	return body, nil
 }
 
-// recordSavedQueryLookupFailure records a failed lookup without claiming that the mutation never happened.
-func (c *Client) recordSavedQueryLookupFailure(
-	ctx context.Context, receiver string, saved SavedQuery, digest string, receiptStore SavedQueryReceiptStore, err error,
-) (*store.BloodHoundQueryReceipt, error) {
-	var failure *SavedQueryFailure
-	if !errors.As(err, &failure) {
-		return nil, err
-	}
-	record := store.BloodHoundQueryReceipt{
-		ReceiverOperationID: receiver, QueryName: saved.Name, QuerySHA256: digest,
-		HTTPStatus: failure.Status, Outcome: queryFailureOutcome(failure.Outcome),
-	}
-	if appendErr := receiptStore.AppendBloodHoundQueryReceipt(ctx, record); appendErr != nil {
-		return nil, appendErr
-	}
-	return &record, err
-}
-
 // InstallSavedQuery replaces one exact query name without replaying previously accepted mutations.
 // Its receiver UUID is stable CASM identity and is never used in the native query-ID paths.
 func (c *Client) InstallSavedQuery(
@@ -78,15 +60,13 @@ func (c *Client) InstallSavedQuery(
 	receiptStore SavedQueryReceiptStore,
 	saved SavedQuery,
 ) (*store.BloodHoundQueryReceipt, error) {
-	if ctx == nil || c == nil || c.AttemptFences == nil || receiptStore == nil || !validReceiverOperationID(receiver) || receiver == "" {
+	destination := c.DestinationID()
+	if ctx == nil || destination == "" || c.AttemptFences == nil || receiptStore == nil || !validReceiverOperationID(receiver) {
 		return nil, &SavedQueryFailure{Stage: "admission", Outcome: UploadOutcomeDefinite}
 	}
 	body, err := validatedSavedQueryBody(saved)
 	if err != nil {
 		return nil, err
-	}
-	if len(body) > maxSavedQueryResponseBytes {
-		return nil, &SavedQueryFailure{Stage: "admission", Outcome: UploadOutcomeDefinite}
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256(body))
 	existing, err := receiptStore.GetBloodHoundQueryReceipt(ctx, receiver, saved.Name)
@@ -94,52 +74,25 @@ func (c *Client) InstallSavedQuery(
 		return nil, fmt.Errorf("read saved-query receipt: %w", err)
 	}
 	if existing != nil {
-		if existing.QuerySHA256 != digest {
+		if existing.QuerySHA256 != digest || existing.Destination != destination {
 			return nil, &SavedQueryFailure{Stage: "admission", Outcome: UploadOutcomeDefinite, Status: existing.HTTPStatus}
 		}
 		return c.resumeSavedQuery(ctx, receiver, receiptStore, existing, body)
 	}
 	previousID, err := c.lookupSavedQueryID(ctx, saved.Name)
 	if err != nil {
-		return c.recordSavedQueryLookupFailure(ctx, receiver, saved, digest, receiptStore, err)
+		// No mutation was attempted. A later invocation can safely repeat this GET.
+		return nil, err
 	}
 	pending := store.BloodHoundQueryReceipt{
+		Destination:         destination,
 		ReceiverOperationID: receiver, QueryName: saved.Name, QuerySHA256: digest,
 		PreviousQueryID: previousID, HTTPStatus: http.StatusOK, Outcome: "pending",
 	}
 	if err := receiptStore.AppendBloodHoundQueryReceipt(ctx, pending); err != nil {
 		return nil, fmt.Errorf("stage saved-query intent: %w", err)
 	}
-	current := pending
-	if previousID != nil {
-		status, err := c.deleteSavedQuery(ctx, *previousID)
-		if err != nil {
-			var failure *SavedQueryFailure
-			if !errors.As(err, &failure) {
-				return nil, err
-			}
-			switch {
-			case failure.Outcome == UploadOutcomeDefinite && failure.Status != http.StatusNotFound:
-				current.Outcome, current.HTTPStatus = "rejected", failure.Status
-			case failure.Outcome == UploadOutcomeDefinite && failure.Status == http.StatusNotFound:
-				current.Outcome, current.PreviousDeleteStatus, current.HTTPStatus = "deleted", &failure.Status, failure.Status
-			default:
-				current.Outcome = "uncertain"
-			}
-			if failure.Status >= 100 && failure.Status <= 599 {
-				current.PreviousDeleteStatus, current.HTTPStatus = &failure.Status, failure.Status
-			}
-			if err := receiptStore.AppendBloodHoundQueryReceipt(ctx, current); err != nil {
-				return nil, err
-			}
-			return &current, err
-		}
-		current.Outcome, current.PreviousDeleteStatus, current.HTTPStatus = "deleted", &status, status
-		if err := receiptStore.AppendBloodHoundQueryReceipt(ctx, current); err != nil {
-			return nil, fmt.Errorf("record accepted query deletion: %w", err)
-		}
-	}
-	return c.createSavedQuery(ctx, receiver, receiptStore, current, body)
+	return c.resumeSavedQuery(ctx, receiver, receiptStore, &pending, body)
 }
 
 // resumeSavedQuery applies the durable observation without replaying a pending or uncertain mutation.
@@ -156,7 +109,15 @@ func (c *Client) resumeSavedQuery(
 	case "deleted":
 		return c.createSavedQuery(ctx, receiver, receiptStore, *existing, body)
 	case "pending":
-		return existing, &SavedQueryFailure{Stage: "resume", Outcome: UploadOutcomeAmbiguous, Status: existing.HTTPStatus}
+		current := existing
+		if existing.PreviousQueryID != nil {
+			var err error
+			current, err = c.fencedSavedQueryDelete(ctx, receiptStore, *existing)
+			if err != nil {
+				return current, err
+			}
+		}
+		return c.createSavedQuery(ctx, receiver, receiptStore, *current, body)
 	case "rejected":
 		return existing, &SavedQueryFailure{Stage: "resume", Outcome: UploadOutcomeDefinite, Status: existing.HTTPStatus}
 	default:
@@ -164,9 +125,66 @@ func (c *Client) resumeSavedQuery(
 	}
 }
 
-// lookupSavedQueryID performs one bounded lookup and returns only an exact-name native numeric ID.
-func (c *Client) lookupSavedQueryID(ctx context.Context, name string) (*int64, error) {
-	response, err := c.doQueryAttempt(ctx, http.MethodGet, "/api/v2/saved-queries", nil, "application/json")
+// fencedSavedQueryDelete records the outcome against the exact native ID before advancing to creation.
+func (c *Client) fencedSavedQueryDelete(ctx context.Context, receipts SavedQueryReceiptStore, prior store.BloodHoundQueryReceipt) (*store.BloodHoundQueryReceipt, error) {
+	attempt := MutationAttempt{
+		SchemaVersion: mutationAttemptVersion, Destination: prior.Destination, ReceiverOperationID: prior.ReceiverOperationID,
+		Operation: mutationOperationSavedQuery, QueryName: prior.QueryName, Phase: "delete",
+		BodySHA256: prior.QuerySHA256, PreviousQueryID: prior.PreviousQueryID,
+	}
+	fenced, err := c.AttemptFences.ReserveMutationAttempt(ctx, attempt)
+	switch {
+	case errors.Is(err, ErrMutationAttemptExists):
+		if fenced == nil || !sameMutationAttemptIdentity(attempt, *fenced) {
+			return &prior, &SavedQueryFailure{Stage: "delete", Outcome: UploadOutcomeDefinite}
+		}
+		if fenced.Outcome == mutationAttemptStarted {
+			return &prior, &SavedQueryFailure{Stage: "delete", Outcome: UploadOutcomeAmbiguous}
+		}
+		attempt = *fenced
+	case err != nil:
+		return &prior, fmt.Errorf("reserve query deletion: %w", err)
+	default:
+		status, deleteErr := c.deleteSavedQuery(ctx, *prior.PreviousQueryID)
+		attempt.HTTPStatus, attempt.Outcome = status, mutationAttemptAccepted
+		if deleteErr != nil {
+			attempt.Outcome = mutationAttemptUncertain
+			var failure *SavedQueryFailure
+			if errors.As(deleteErr, &failure) && failure.Outcome == UploadOutcomeDefinite {
+				attempt.Outcome = mutationAttemptRejected
+			}
+		}
+		if err := c.AttemptFences.CompleteMutationAttempt(context.WithoutCancel(ctx), attempt); err != nil {
+			return &prior, errors.Join(deleteErr, err)
+		}
+	}
+	var failure error
+	switch attempt.Outcome {
+	case mutationAttemptAccepted:
+		prior.Outcome = "deleted"
+	case mutationAttemptRejected:
+		prior.Outcome = "rejected"
+		failure = &SavedQueryFailure{Stage: "delete", Outcome: UploadOutcomeDefinite, Status: attempt.HTTPStatus}
+	default:
+		prior.Outcome = "uncertain"
+		failure = &SavedQueryFailure{Stage: "delete", Outcome: UploadOutcomeAmbiguous, Status: attempt.HTTPStatus}
+	}
+	if attempt.HTTPStatus != 0 {
+		prior.PreviousDeleteStatus, prior.HTTPStatus = &attempt.HTTPStatus, attempt.HTTPStatus
+	}
+	return &prior, errors.Join(failure, receipts.AppendBloodHoundQueryReceipt(context.WithoutCancel(ctx), prior))
+}
+
+type savedQueryPage struct {
+	Count *int `json:"count"`
+	Data  []struct {
+		ID   int64  `json:"id"`
+		Name string `json:"name"`
+	} `json:"data"`
+}
+
+func (c *Client) readSavedQueryPage(ctx context.Context, params url.Values) (*savedQueryPage, error) {
+	response, err := c.doQueryAttempt(ctx, http.MethodGet, savedQueriesPath+"?"+params.Encode(), nil, "application/json")
 	if err != nil {
 		return nil, err
 	}
@@ -174,30 +192,51 @@ func (c *Client) lookupSavedQueryID(ctx context.Context, name string) (*int64, e
 	if response.StatusCode != http.StatusOK {
 		return nil, statusQueryFailure("lookup", response.StatusCode)
 	}
-	var payload struct {
-		Data []struct {
-			ID   int64  `json:"id"`
-			Name string `json:"name"`
-		} `json:"data"`
-	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, maxSavedQueryResponseBytes)).Decode(&payload); err != nil {
+	var payload savedQueryPage
+	body, err := readUploadBounded(response.Body, maxSavedQueryResponseBytes)
+	if err != nil || json.Unmarshal(body, &payload) != nil || payload.Data == nil {
 		return nil, &SavedQueryFailure{Stage: "lookup", Outcome: UploadOutcomeAmbiguous, Status: response.StatusCode}
 	}
-	var previousID *int64
-	for _, item := range payload.Data {
-		if item.Name != name {
+	return &payload, nil
+}
+
+// lookupSavedQueryID uses an exact-name predicate. Servers that reject the
+// predicate (including some names containing colons) are read in stable ID order.
+func (c *Client) lookupSavedQueryID(ctx context.Context, name string) (*int64, error) {
+	params := url.Values{"name": {"eq:" + name}, "limit": {"2"}, "sort_by": {"id"}}
+	var match *int64
+	var lastID int64
+	for skip := 0; ; {
+		params.Set("skip", strconv.Itoa(skip))
+		page, err := c.readSavedQueryPage(ctx, params)
+		var failure *SavedQueryFailure
+		if skip == 0 && params.Has("name") && errors.As(err, &failure) && failure.Status == http.StatusBadRequest {
+			params.Del("name")
 			continue
 		}
-		if item.ID <= 0 {
-			return nil, &SavedQueryFailure{Stage: "lookup", Outcome: UploadOutcomeAmbiguous, Status: response.StatusCode}
+		if err != nil {
+			return nil, err
 		}
-		if previousID != nil {
-			return nil, &SavedQueryFailure{Stage: "lookup", Outcome: UploadOutcomeDefinite, Status: response.StatusCode}
+		for _, item := range page.Data {
+			if item.ID <= lastID {
+				return nil, &SavedQueryFailure{Stage: "lookup", Outcome: UploadOutcomeAmbiguous, Status: http.StatusOK}
+			}
+			lastID = item.ID
+			if item.Name == name {
+				if match != nil {
+					return nil, &SavedQueryFailure{Stage: "lookup", Outcome: UploadOutcomeDefinite, Status: http.StatusOK}
+				}
+				match = &item.ID
+			}
 		}
-		nativeID := item.ID
-		previousID = &nativeID
+		skip += len(page.Data)
+		if page.Count == nil && len(page.Data) < 2 || page.Count != nil && skip == *page.Count {
+			return match, nil
+		}
+		if len(page.Data) == 0 || page.Count != nil && skip > *page.Count {
+			return nil, &SavedQueryFailure{Stage: "lookup", Outcome: UploadOutcomeAmbiguous, Status: http.StatusOK}
+		}
 	}
-	return previousID, nil
 }
 
 // createSavedQuery durably reserves the exact receiver, name and body digest before its sole POST.
@@ -214,6 +253,7 @@ func (c *Client) createSavedQuery(ctx context.Context, receiver string, receiptS
 		return nil, &SavedQueryFailure{Stage: "create", Outcome: UploadOutcomeDefinite, Status: prior.HTTPStatus}
 	}
 	attempt := MutationAttempt{
+		Destination:   prior.Destination,
 		SchemaVersion: mutationAttemptVersion, ReceiverOperationID: receiver, Operation: mutationOperationSavedQuery,
 		QueryName: prior.QueryName, Phase: "create", BodySHA256: prior.QuerySHA256, Outcome: mutationAttemptStarted,
 	}
@@ -265,14 +305,12 @@ func (c *Client) resumeFencedSavedQueryCreate(
 		return c.persistSavedQueryCreateReceipt(ctx, receiptStore, prior, *fenced, nil)
 	case mutationAttemptRejected:
 		protocolErr = &SavedQueryFailure{Stage: "create", Outcome: UploadOutcomeDefinite, Status: fenced.HTTPStatus}
+	case mutationAttemptStarted:
+		return &prior, &SavedQueryFailure{Stage: "create", Outcome: UploadOutcomeAmbiguous}
 	default:
 		protocolErr = &SavedQueryFailure{Stage: "create", Outcome: UploadOutcomeAmbiguous, Status: fenced.HTTPStatus}
 	}
-	terminal := *fenced
-	if terminal.Outcome == mutationAttemptStarted {
-		terminal.Outcome = mutationAttemptUncertain
-	}
-	return c.persistSavedQueryCreateReceipt(ctx, receiptStore, prior, terminal, protocolErr)
+	return c.persistSavedQueryCreateReceipt(ctx, receiptStore, prior, *fenced, protocolErr)
 }
 
 // recordSavedQueryCreateOutcome completes the fence before publishing its matching receiver/type receipt.
@@ -367,7 +405,7 @@ func (c *Client) doQueryAttempt(ctx context.Context, method, path string, body [
 	if c == nil {
 		return nil, &SavedQueryFailure{Stage: "transport", Outcome: UploadOutcomeAmbiguous}
 	}
-	endpoint := strings.TrimSuffix(c.BaseURL, "/") + path
+	endpoint := strings.TrimRight(c.BaseURL, "/") + path
 	parsed, err := url.Parse(endpoint)
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
 		return nil, &SavedQueryFailure{Stage: "transport", Outcome: UploadOutcomeDefinite}
@@ -412,12 +450,4 @@ func statusQueryFailure(stage string, status int) error {
 		outcome = UploadOutcomeDefinite
 	}
 	return &SavedQueryFailure{Stage: stage, Outcome: outcome, Status: status}
-}
-
-// queryFailureOutcome translates a client rejection to a durable observation class.
-func queryFailureOutcome(outcome UploadOutcome) string {
-	if outcome == UploadOutcomeDefinite {
-		return "rejected"
-	}
-	return "uncertain"
 }

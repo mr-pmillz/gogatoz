@@ -35,7 +35,7 @@ type secretScanInput struct {
 	Scanners     string `json:"scanners"       jsonschema:"Scanners: trufflehog,gitleaks,titus or auto (default: auto)"`
 	Concurrency  int    `json:"concurrency"    jsonschema:"Concurrent scanning workers (default 4)"`
 	DiscardRepos bool   `json:"discard_repos"  jsonschema:"Remove repos after scanning to save disk space"`
-	CloneDepth   *int   `json:"clone_depth,omitempty" jsonschema:"Git clone depth (default 1, 0=full history)"`
+	CloneDepth   *int   `json:"clone_depth,omitempty" jsonschema:"Git clone depth (default 1, 0 fetches full history). Scanners examine the working tree."`
 	OutputDir    string `json:"output_dir"     jsonschema:"Directory for cloned repos (default: temp dir)"`
 	Redact       bool   `json:"redact"         jsonschema:"Redact secret values in results"`
 }
@@ -67,6 +67,7 @@ type secretScanProjectOut struct {
 }
 
 type secretScanSummaryOut struct {
+	FailedProjects       int            `json:"failed_projects"`
 	TotalProjects        int            `json:"total_projects"`
 	TotalFindings        int            `json:"total_findings"`
 	ProjectsWithFindings int            `json:"projects_with_findings"`
@@ -132,6 +133,7 @@ func (s *Server) handleSecretScan(
 	out := secretScanOutput{
 		Results: make([]secretScanProjectOut, len(results)),
 		Summary: secretScanSummaryOut{
+			FailedProjects:       summary.FailedProjects,
 			TotalProjects:        summary.TotalProjects,
 			TotalFindings:        summary.TotalFindings,
 			ProjectsWithFindings: summary.ProjectsWithFindings,

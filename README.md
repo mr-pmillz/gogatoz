@@ -78,7 +78,9 @@ gogatoz search -q "runner" --format jsonl \
 
 For self-hosted GitLab instances, set `--gitlab-url` or `export GITLAB_URL=https://gitlab.internal`. Use `--insecure-skip-tls-verify` or `--ca-cert /path/to/ca.pem` for custom TLS.
 
-To keep the PAT out of process arguments and environment variables, place it alone in a `0400` or `0600` regular file and pass `--token-file /run/secrets/gitlab-token` (or set `GOGATOZ_TOKEN_FILE` to that path). Direct token input and `--token-file` are mutually exclusive. BloodHound-CE similarly accepts `--token-id-file` and `--token-key-file`.
+To keep the PAT out of process arguments and environment variables, pass `--token-file /run/secrets/gitlab-token` or set `GOGATOZ_TOKEN_FILE` to that path. Put the token alone in a regular file with mode `0400` or `0600`. On Windows, restrict its ACL to your account, SYSTEM and Administrators. Use flags, environment variables or an explicitly selected `--config` for the file path and GitLab connection settings. Direct token input and file input are mutually exclusive. The same file permissions apply to BloodHound's `--token-id-file` and `--token-key-file`.
+
+Guarded BloodHound operations bind the receiver UUID to the instance URL and base path. Receipts written before destination binding require reconciliation with the original instance before starting a new receiver.
 
 ## Commands
 
@@ -317,7 +319,7 @@ gogatoz secretscan --scan-dir ./existing-repos --redact
 gogatoz secretscan --query "ci" -o ./repos --no-token --visibility public
 ```
 
-Supported scanners (must be on PATH): TruffleHog, Gitleaks, Titus. Use `--scanners auto` (default) to detect all available. The container images include Git, Gitleaks, and TruffleHog. Authenticated clones pass the token through a short-lived private Git credential helper rather than a credentialed URL in process arguments; `--clone-depth 0` performs a full-history clone.
+The supported scanners are TruffleHog, Gitleaks and Titus. The default `--scanners auto` detects those on PATH. The container images include Git, Gitleaks and TruffleHog. Authenticated clones use a short-lived private Git credential helper. A clone with `--clone-depth 0` retains full history. Scans at every depth examine files in the working tree.
 
 ### Bloodhound
 
