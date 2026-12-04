@@ -1,8 +1,10 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"strings"
 )
 
@@ -21,6 +23,9 @@ func resolveCredentialValue(name, path, direct string) (string, error) {
 	}
 	file, err := openPrivateCredential(path)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", fmt.Errorf("inspect --%s-file: %w", name, err)
+		}
 		return "", fmt.Errorf("open --%s-file: %w", name, err)
 	}
 	defer file.Close()

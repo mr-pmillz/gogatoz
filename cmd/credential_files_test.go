@@ -44,6 +44,7 @@ func TestResolveCredentialValue(t *testing.T) {
 		direct  string
 		want    string
 		wantErr bool
+		errText string
 	}{
 		{name: "no inputs", want: ""},
 		{name: "direct remains supported", direct: "direct-token", want: "direct-token"},
@@ -56,7 +57,7 @@ func TestResolveCredentialValue(t *testing.T) {
 		{name: "empty file refused", path: empty, wantErr: true},
 		{name: "embedded newline refused", path: embeddedNewline, wantErr: true},
 		{name: "oversized file refused", path: oversized, wantErr: true},
-		{name: "missing file refused", path: filepath.Join(t.TempDir(), "missing"), wantErr: true},
+		{name: "missing file refused", path: filepath.Join(t.TempDir(), "missing"), wantErr: true, errText: "inspect --token-file"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -66,6 +67,9 @@ func TestResolveCredentialValue(t *testing.T) {
 			got, err := resolveCredentialValue("token", tt.path, tt.direct)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("resolveCredentialValue() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if tt.errText != "" && !strings.Contains(err.Error(), tt.errText) {
+				t.Errorf("resolveCredentialValue() error = %v, want substring %q", err, tt.errText)
 			}
 			if got != tt.want {
 				t.Errorf("resolveCredentialValue() = %q, want %q", got, tt.want)
