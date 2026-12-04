@@ -1,6 +1,6 @@
 # Multi-stage Dockerfile for GoGatoZ
 # Build stage
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /src
@@ -13,7 +13,7 @@ COPY . .
 # Build static binaries
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -ldflags="-s -w" -o /out/gogatoz ./main.go
 
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS betterleaks
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS betterleaks
 ARG TARGETOS
 ARG TARGETARCH
 ARG BETTERLEAKS_VERSION=v2.0.0-rc.16
@@ -23,7 +23,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH GOPATH=/out/gopath go instal
     github.com/betterleaks/betterleaks/v2@${BETTERLEAKS_VERSION}
 RUN mkdir -p /out/tools && if [ -x /out/gopath/bin/betterleaks ]; then cp /out/gopath/bin/betterleaks /out/tools/; else cp /out/gopath/bin/${TARGETOS}_${TARGETARCH}/betterleaks /out/tools/; fi
 
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS trufflehog
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS trufflehog
 ARG TARGETOS
 ARG TARGETARCH
 ARG TRUFFLEHOG_COMMIT=4ef51f69ca6347aaa76a5e64a87eac9c0c909f71
