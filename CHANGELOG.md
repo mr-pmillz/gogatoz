@@ -2,6 +2,37 @@
 
 All notable changes to this project will be documented [here](https://github.com/mr-pmillz/gogatoz/blob/main/CHANGELOG.md)
 
+## [0.6.7](https://github.com/mr-pmillz/gogatoz/compare/v0.6.6...v0.6.7) - 2026-12-04
+
+### ✨ New features
+
+- Feat: add private execution and bounded scanner ingestion - ([620da89](https://github.com/mr-pmillz/gogatoz/commit/620da8922e92b049a169bf515a3d1f3e7bb97f9c))
+
+### ✨: New features
+
+- Feat: make Betterleaks the default secret scanner - ([0f18579](https://github.com/mr-pmillz/gogatoz/commit/0f1857904352088a55c6dccc3cac5f72e3a08b05))
+- Feat: support private credentials in scanner containers - ([b2ee011](https://github.com/mr-pmillz/gogatoz/commit/b2ee011076ec8f82631a314315b7d8f6d25f693e))
+
+### 🐛 Bug fixes
+
+- Fix: preserve credential file inspection errors - ([c00ea58](https://github.com/mr-pmillz/gogatoz/commit/c00ea581cede6b4f75af38df8adfa0188e927955))
+- Fix: reuse secret scan checkouts and honor redaction - ([4c055f2](https://github.com/mr-pmillz/gogatoz/commit/4c055f228bf25048f22df6fae9c7378251541fe4))
+- Fix: harden credential handling and BloodHound retries - ([a350ad5](https://github.com/mr-pmillz/gogatoz/commit/a350ad572cf4de7bd9f99e66e613ace2c686ada9))
+
+### 🛠 Improvements
+
+- Update .gitignore - ([bebe5c5](https://github.com/mr-pmillz/gogatoz/commit/bebe5c540d5860da6ee299fb8328f251101da0aa))
+- Update .gitignore - ([d247d5c](https://github.com/mr-pmillz/gogatoz/commit/d247d5cd62a9fe4a6d0051f2b3522df33dcab37d))
+
+### ⚙️  Miscellaneous
+
+- Merge pull request #98 from mr-pmillz/misc/updates - ([2b59532](https://github.com/mr-pmillz/gogatoz/commit/2b59532db8de35f774e4ab9a5f83ea6341a9f2e1))
+- Misc/updates - ([2b59532](https://github.com/mr-pmillz/gogatoz/commit/2b59532db8de35f774e4ab9a5f83ea6341a9f2e1))
+- Validate opened credential files and their configuration sources. Bind BloodHound receipts to their destination, serialize guarded mutations, and make graph exports deterministic. - ([a350ad5](https://github.com/mr-pmillz/gogatoz/commit/a350ad572cf4de7bd9f99e66e613ace2c686ada9))
+- Propagate scanner failures, isolate Git credential helpers, pin scanner image builds, and fix report input boundaries and allocations. Add regression coverage for concurrent retries and Windows file permissions. - ([a350ad5](https://github.com/mr-pmillz/gogatoz/commit/a350ad572cf4de7bd9f99e66e613ace2c686ada9))
+- Merge pull request #89 from mr-pmillz/main - ([b13963c](https://github.com/mr-pmillz/gogatoz/commit/b13963ccc3309783713c4053b7f9818b00cad0d9))
+- Sync main back to develop - ([b13963c](https://github.com/mr-pmillz/gogatoz/commit/b13963ccc3309783713c4053b7f9818b00cad0d9))
+
 ## [0.6.6](https://github.com/mr-pmillz/gogatoz/compare/v0.6.5...v0.6.6) - 2026-11-14
 
 ### 🧪 Testing
@@ -10,6 +41,9 @@ All notable changes to this project will be documented [here](https://github.com
 
 ### ⚙️  Miscellaneous
 
+- Merge pull request #88 from mr-pmillz/release/v0.6.6 - ([56c34ad](https://github.com/mr-pmillz/gogatoz/commit/56c34ad7cbf9ce1d055280fd346372dc400e5954))
+- Release/v0.6.6 - ([56c34ad](https://github.com/mr-pmillz/gogatoz/commit/56c34ad7cbf9ce1d055280fd346372dc400e5954))
+- Chore: update changelog - ([57a0eda](https://github.com/mr-pmillz/gogatoz/commit/57a0eda016910f9bfdf0be3f71b1d424ee00fadd))
 - Merge pull request #87 from mr-pmillz/deps/bump - ([a41441c](https://github.com/mr-pmillz/gogatoz/commit/a41441c005689094f2b5c0bbcb78a14c4806daea))
 - Deps/bump - ([a41441c](https://github.com/mr-pmillz/gogatoz/commit/a41441c005689094f2b5c0bbcb78a14c4806daea))
 - Ci(deps): bump github actions - ([36df433](https://github.com/mr-pmillz/gogatoz/commit/36df433351c73b37b0be94f81848228309a310be))
