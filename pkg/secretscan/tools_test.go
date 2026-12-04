@@ -15,7 +15,7 @@ func TestRunGitleaksReportAndExitStatus(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	const script = `#!/bin/sh
-test "$*" = "dir --exit-code 0 --redact=100 --report-format json --report-path - -- sample path" || exit 3
+test "$*" = "$EXPECT_ARGS" || exit 3
 printf '%s' "$FIXTURE_REPORT"
 printf 'private diagnostic' >&2
 exit "$FIXTURE_STATUS"
@@ -25,17 +25,27 @@ exit "$FIXTURE_STATUS"
 	}
 	for _, tc := range []struct {
 		name, report, status string
+		redact               bool
 		want                 int
 		fail                 bool
 	}{
-		{"clean", "[]", "0", 0, false},
-		{"finding", `[{"RuleID":"fixture","File":"sample.txt","StartLine":2}]`, "0", 1, false},
-		{"partial", "[]", "1", 0, true}, {"missing", "", "0", 0, true}, {"malformed", "{", "0", 0, true}, {"null", "null", "0", 0, true},
+		{name: "clean", report: "[]", status: "0"},
+		{name: "finding", report: `[{"RuleID":"fixture","File":"sample.txt","StartLine":2,"Secret":"fixture-secret"}]`, status: "0", want: 1},
+		{name: "redacted", report: `[{"RuleID":"fixture","Secret":"REDACTED"}]`, status: "0", redact: true, want: 1},
+		{name: "partial", report: "[]", status: "1", fail: true},
+		{name: "missing", report: "", status: "0", fail: true},
+		{name: "malformed", report: "{", status: "0", fail: true},
+		{name: "null", report: "null", status: "0", fail: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("FIXTURE_REPORT", tc.report)
 			t.Setenv("FIXTURE_STATUS", tc.status)
-			got, err := runGitleaks(t.Context(), "sample path")
+			args := "dir --exit-code 0 --report-format json --report-path -"
+			if tc.redact {
+				args += " --redact=100"
+			}
+			t.Setenv("EXPECT_ARGS", args+" -- sample path")
+			got, err := runGitleaks(t.Context(), "sample path", ScanOptions{Redact: tc.redact})
 			if (err != nil) != tc.fail || len(got) != tc.want || err != nil && strings.Contains(err.Error(), "private diagnostic") {
 				t.Fatalf("got %d findings, err=%v", len(got), err)
 			}
@@ -144,11 +154,11 @@ func TestParseGitleaksOutput(t *testing.T) {
 	if f.Entropy != 3.84 {
 		t.Errorf("Entropy = %f, want 3.84", f.Entropy)
 	}
-
-	for _, finding := range findings {
-		if finding.Secret != "****" {
-			t.Fatal("matched value retained in the scanner report")
-		}
+	if f.Secret != "AKIAIOSFODNN7EXAMPLE" {
+		t.Errorf("Secret = %q", f.Secret)
+	}
+	if findings[1].Secret != "" {
+		t.Errorf("empty Secret = %q", findings[1].Secret)
 	}
 }
 

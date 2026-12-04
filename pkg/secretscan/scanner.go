@@ -3,7 +3,6 @@ package secretscan
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -164,18 +163,27 @@ func scanOneProject(ctx context.Context, proj projectInfo, scanners []*Scanner, 
 
 	// Determine repo path
 	var repoPath string
-	needsClone := opts.ScanDir == ""
+	var cleanup func() error
 
-	if needsClone {
-		repoPath = CloneDestPath(opts.OutputDir, proj.PathWithNamespace)
+	if opts.ScanDir == "" {
+		var err error
+		repoPath, err = prepareCloneDest(opts.OutputDir, proj.PathWithNamespace)
+		if err != nil {
+			r.Error = fmt.Sprintf("clone destination: %v", err)
+			r.DurationMS = time.Since(start).Milliseconds()
+			return r
+		}
 		r.ClonePath = repoPath
 
-		// Clone the project
-		if err := CloneProject(ctx, proj.HTTPURLToRepo, token, repoPath, opts.CloneDepth); err != nil {
+		local, err := prepareCheckout(ctx, proj.HTTPURLToRepo, token, repoPath, opts.CloneDepth, opts.DiscardRepos)
+		if err != nil {
 			r.Error = fmt.Sprintf("clone: %v", err)
 			r.DurationMS = time.Since(start).Milliseconds()
 			return r
 		}
+		repoPath = local.path
+		r.ClonePath = repoPath
+		cleanup = local.cleanup
 	} else {
 		repoPath = filepath.Join(opts.ScanDir, filepath.FromSlash(proj.PathWithNamespace))
 		r.ClonePath = repoPath
@@ -184,7 +192,7 @@ func scanOneProject(ctx context.Context, proj projectInfo, scanners []*Scanner, 
 	// Run each scanner
 	var scannerNames []string
 	for _, s := range scanners {
-		findings, err := s.Scan(ctx, repoPath)
+		findings, err := s.ScanWithOptions(ctx, repoPath, ScanOptions{Redact: opts.Redact})
 		if err != nil {
 			if r.Error != "" {
 				r.Error += "; "
@@ -204,9 +212,15 @@ func scanOneProject(ctx context.Context, proj projectInfo, scanners []*Scanner, 
 	}
 
 	// Optionally discard cloned repo
-	if needsClone && opts.DiscardRepos && repoPath != "" {
-		_ = os.RemoveAll(repoPath)
-		r.ClonePath = "" // clear since it's been removed
+	if cleanup != nil {
+		if err := cleanup(); err != nil {
+			if r.Error != "" {
+				r.Error += "; "
+			}
+			r.Error += fmt.Sprintf("remove checkout: %v", err)
+		} else {
+			r.ClonePath = ""
+		}
 	}
 
 	r.DurationMS = time.Since(start).Milliseconds()

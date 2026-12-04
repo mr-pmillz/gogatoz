@@ -94,6 +94,84 @@ func TestCloneProject_badURL(t *testing.T) {
 	}
 }
 
+func TestCloneProjectPreservesOccupiedDestination(t *testing.T) {
+	dest := t.TempDir()
+	marker := filepath.Join(dest, "keep.txt")
+	if err := os.WriteFile(marker, []byte("keep this file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const expected = "https://gitlab.example.invalid/team/project.git"
+	if err := CloneProject(t.Context(), expected, "", dest, 0); err == nil || !strings.Contains(err.Error(), "non-repository") {
+		t.Fatalf("occupied destination: %v", err)
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("requires git")
+	}
+	const stored = "https://old-user:fixture-credential@gitlab.example.invalid/team/project.git" //nolint:gosec // Synthetic userinfo tests compatibility with old clones.
+	for _, args := range [][]string{{"init", "-q", dest}, {"-C", dest, "remote", "add", "origin", stored}} {
+		if out, err := exec.CommandContext(t.Context(), "git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("prepare fixture: %v: %s", err, out)
+		}
+	}
+	if err := CloneProject(t.Context(), expected, "", dest, 0); err != nil {
+		t.Fatalf("matching origin with legacy userinfo: %v", err)
+	}
+	err := CloneProject(t.Context(), "https://other.example.invalid/team/project.git", "", dest, 0)
+	if err == nil || !strings.Contains(err.Error(), "different origin") || strings.Contains(err.Error(), "fixture-credential") {
+		t.Fatalf("mismatched origin: %v", err)
+	}
+	if data, err := os.ReadFile(marker); err != nil || string(data) != "keep this file" {
+		t.Fatalf("original contents = %q, err = %v", data, err)
+	}
+}
+
+func TestCloneProjectConcurrentIntoEmptyDirectory(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("requires git")
+	}
+	source := t.TempDir()
+	if out, err := exec.CommandContext(t.Context(), "git", "init", "--bare", "-q", source).CombinedOutput(); err != nil {
+		t.Fatalf("prepare fixture: %v: %s", err, out)
+	}
+	dest := t.TempDir()
+	results := make(chan error, 2)
+	for range 2 {
+		go func() { results <- CloneProject(t.Context(), source, "", dest, 0) }()
+	}
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Errorf("concurrent clone: %v", err)
+		}
+	}
+}
+
+func TestPrepareCloneDestStaysInsideOutputDir(t *testing.T) {
+	root := t.TempDir()
+	if _, err := prepareCloneDest(root, "../outside"); err == nil {
+		t.Fatal("accepted a project path outside the output directory")
+	}
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(root, "team")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if _, err := prepareCloneDest(root, "team/group/project"); err == nil {
+		t.Fatal("accepted an external namespace symlink")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "group")); !os.IsNotExist(err) {
+		t.Fatalf("external directory was modified: %v", err)
+	}
+	target := filepath.Join(outside, "lock")
+	if err := os.Symlink(target, filepath.Join(root, ".project.gogatoz.lock")); err != nil {
+		t.Fatal(err)
+	}
+	if err := CloneProject(t.Context(), outside, "", filepath.Join(root, "project"), 0); err == nil {
+		t.Fatal("accepted a symbolic link for the project lock")
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatalf("external lock target was created: %v", err)
+	}
+}
+
 // TestCloneProjectUsesPrivateCredentialHelper proves that the token never reaches Git argv.
 func TestCloneProjectUsesPrivateCredentialHelper(t *testing.T) {
 	dir := t.TempDir()
@@ -121,6 +199,8 @@ printf '%s\n' "$@" > "$TEST_GIT_DIR/git-args"
 printf '%s' "$GOGATOZ_GIT_CREDENTIAL_HELPER" > "$TEST_GIT_DIR/helper-path"
 printf 'protocol=https\nhost=gitlab.local\n\n' | "$TEST_REAL_GIT" "$1" "$2" "$3" "$4" credential fill > "$TEST_GIT_DIR/git-credentials"
 "$TEST_REAL_GIT" "$1" "$2" "$3" "$4" credential approve < "$TEST_GIT_DIR/git-credentials"
+for dest do :; done
+mkdir -p "$dest"
 `
 	gitPath := filepath.Join(dir, "git")
 	if err := os.WriteFile(gitPath, []byte(fakeGit), 0o700); err != nil {

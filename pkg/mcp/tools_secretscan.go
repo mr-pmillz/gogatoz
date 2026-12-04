@@ -16,7 +16,7 @@ import (
 // secretScanTool is the MCP tool definition for secret scanning.
 var secretScanTool = &mcp.Tool{
 	Name: "secretscan_projects",
-	Description: `Clone GitLab projects and scan their working trees for secrets. Betterleaks is the default scanner and redacts matched values.
+	Description: `Clone GitLab projects and scan their working trees for secrets. Betterleaks is the default scanner.
 
 Discovers projects matching filters, clones them locally, runs secret scanning tools, and returns findings.
 The selected scanners must be installed on the host.
@@ -34,10 +34,10 @@ type secretScanInput struct {
 	MaxPages     int64  `json:"max_pages"      jsonschema:"Max pages to fetch (0=unlimited)"`
 	Scanners     string `json:"scanners,omitempty" jsonschema:"Comma-separated scanner names (betterleaks, trufflehog, gitleaks, titus) or auto for all installed scanners. Defaults to betterleaks."`
 	Concurrency  int    `json:"concurrency"    jsonschema:"Concurrent scanning workers (default 4)"`
-	DiscardRepos bool   `json:"discard_repos"  jsonschema:"Remove repos after scanning to save disk space"`
-	CloneDepth   *int   `json:"clone_depth,omitempty" jsonschema:"Git clone depth (default 1, 0 fetches full history). Scanners examine the working tree."`
-	OutputDir    string `json:"output_dir"     jsonschema:"Directory for cloned repos (default: temp dir)"`
-	Redact       bool   `json:"redact"         jsonschema:"Redact secret values in results"`
+	DiscardRepos bool   `json:"discard_repos"  jsonschema:"Remove only repos cloned by this run after scanning"`
+	CloneDepth   *int   `json:"clone_depth,omitempty" jsonschema:"Depth for new clones (default 1, 0 fetches full history). Scanners examine the working tree."`
+	OutputDir    string `json:"output_dir"     jsonschema:"Directory for clones (defaults to a temporary directory). Repeat scans reuse matching local checkouts as-is."`
+	Redact       bool   `json:"redact"         jsonschema:"Mask secret values in scanner output, results, and storage"`
 }
 
 type secretFindingOut struct {

@@ -90,6 +90,33 @@ func TestScanOneProject_redact(t *testing.T) {
 	}
 }
 
+func TestScanOneProjectRedactionContractForEveryScanner(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "org", "proj", ".git"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	const secret = "CTF_DEMO_A1B2C3D4E5F6" //nolint:gosec // Synthetic scanner contract fixture.
+	for _, scannerName := range []string{"betterleaks", "gitleaks", "trufflehog", "titus"} {
+		t.Run(scannerName, func(t *testing.T) {
+			scanner := &Scanner{
+				Name: scannerName,
+				scanFn: func(context.Context, string) ([]SecretFinding, error) {
+					return []SecretFinding{{Scanner: scannerName, Secret: secret}}, nil
+				},
+			}
+			project := projectInfo{PathWithNamespace: "org/proj"}
+			raw := scanOneProject(t.Context(), project, []*Scanner{scanner}, "", Options{ScanDir: root})
+			if raw.Error != "" || len(raw.Findings) != 1 || raw.Findings[0].Secret != secret {
+				t.Fatalf("unredacted result = %+v", raw)
+			}
+			masked := scanOneProject(t.Context(), project, []*Scanner{scanner}, "", Options{ScanDir: root, Redact: true})
+			if masked.Error != "" || len(masked.Findings) != 1 || masked.Findings[0].Secret == secret {
+				t.Fatalf("redacted result = %+v", masked)
+			}
+		})
+	}
+}
+
 func TestScanOneProject_discardRepos(t *testing.T) {
 	// Skip if git is not available
 	if _, err := exec.LookPath("git"); err != nil {
@@ -157,6 +184,47 @@ func TestScanOneProject_discardRepos(t *testing.T) {
 	}
 	if result.ClonePath != "" {
 		t.Errorf("expected ClonePath to be empty after discard, got %q", result.ClonePath)
+	}
+}
+
+func TestScanOneProjectReusesRetainedCheckout(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("requires git")
+	}
+	source := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main", source},
+		{"-C", source, "-c", "user.email=test@example.invalid", "-c", "user.name=Test", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "fixture"},
+	} {
+		if out, err := exec.CommandContext(t.Context(), "git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	proj := projectInfo{PathWithNamespace: "team/project", HTTPURLToRepo: source}
+	opts := Options{OutputDir: t.TempDir()}
+	first := scanOneProject(t.Context(), proj, nil, "", opts)
+	if first.Error != "" {
+		t.Fatal(first.Error)
+	}
+	const contents = "local working-tree edit"
+	marker := filepath.Join(first.ClonePath, "local.txt")
+	if err := os.WriteFile(marker, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secondScanner := &Scanner{Name: "second", scanFn: func(_ context.Context, path string) ([]SecretFinding, error) {
+		got, err := os.ReadFile(filepath.Join(path, "local.txt"))
+		if err != nil || string(got) != contents {
+			t.Errorf("second scanner read %q, err = %v", got, err)
+		}
+		return nil, err
+	}}
+	opts.DiscardRepos = true
+	second := scanOneProject(t.Context(), proj, []*Scanner{secondScanner}, "", opts)
+	if second.Error != "" || second.ClonePath != first.ClonePath || !slices.Equal(second.Scanners, []string{"second"}) {
+		t.Fatalf("repeat scan: %+v", second)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("retained checkout lost its local edit: %v", err)
 	}
 }
 

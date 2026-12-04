@@ -303,7 +303,7 @@ Key flags: `--external-url`, `--max-depth`, `--max-targets`, `--max-credentials`
 
 ### secretscan
 
-Scan local checkouts or clone GitLab projects and scan their working trees. Betterleaks reports the rule, file, and line with the matched value fully redacted.
+Scan local checkouts or clone GitLab projects and scan their working trees. All supported scanners include matched values by default. Pass `--redact` to mask them in scanner output, reports, and storage.
 
 ```bash
 # Scan local checkouts with Betterleaks

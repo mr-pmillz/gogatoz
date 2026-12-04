@@ -7,7 +7,9 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/mr-pmillz/gogatoz/pkg/gitlabx"
 	"github.com/mr-pmillz/gogatoz/pkg/secretscan"
@@ -137,11 +139,11 @@ Results are persisted to the local SQLite database for later querying.`,
 
 func init() {
 	rootCmd.AddCommand(secretscanCmd)
-	secretscanCmd.Flags().StringVarP(&ssOutputDir, "output-dir", "o", "", "Directory for cloned repos (required unless --scan-dir)")
+	secretscanCmd.Flags().StringVarP(&ssOutputDir, "output-dir", "o", "", "Directory for clones. Repeat scans reuse matching local checkouts as-is")
 	secretscanCmd.Flags().StringVar(&ssScanners, "scanners", secretscan.DefaultScanner, "Comma-separated scanners (betterleaks, trufflehog, gitleaks, titus) or auto for all installed scanners")
 	secretscanCmd.Flags().IntVar(&ssConcurrency, "concurrency", 4, "Number of concurrent clone+scan workers")
-	secretscanCmd.Flags().IntVar(&ssCloneDepth, "clone-depth", 1, "Git clone depth (0 fetches full history). Scanners examine the working tree.")
-	secretscanCmd.Flags().BoolVar(&ssDiscardRepos, "discard-repos-after-scanning", false, "Remove each cloned repo after scanning to save disk space")
+	secretscanCmd.Flags().IntVar(&ssCloneDepth, "clone-depth", 1, "Depth for new clones (0 fetches full history). Scanners examine the working tree.")
+	secretscanCmd.Flags().BoolVar(&ssDiscardRepos, "discard-repos-after-scanning", false, "Remove only repos cloned by this run after scanning")
 	secretscanCmd.Flags().StringVar(&ssQuery, "query", "", "Search query filter for project discovery")
 	secretscanCmd.Flags().StringVar(&ssVisibility, "visibility", "", "Filter by visibility: public, internal, or private")
 	secretscanCmd.Flags().Int64Var(&ssPerPage, "per-page", 50, "Results per API page (max 100)")
@@ -153,7 +155,7 @@ func init() {
 	secretscanCmd.Flags().StringVar(&ssFormat, "format", "", "Output format: text|json|jsonl (default respects --json)")
 	secretscanCmd.Flags().StringVar(&ssOutput, "output", "", "Write output to file (default: stdout)")
 	secretscanCmd.Flags().StringVar(&ssScanDir, "scan-dir", "", "Scan pre-cloned repos in this directory (walks tree, finds .git dirs)")
-	secretscanCmd.Flags().BoolVar(&ssRedact, "redact", false, "Redact secret values in output and database")
+	secretscanCmd.Flags().BoolVar(&ssRedact, "redact", false, "Mask secret values in scanner output, reports, and storage")
 }
 
 // buildSecretScanClient creates a GitLab client with the global HTTP/TLS options.
@@ -248,7 +250,7 @@ func renderSecretScanText(w io.Writer, results []secretscan.ScanResult, summary 
 	}
 
 	tableData := pterm.TableData{
-		{"Project", "Scanner", "Rule", "File", "Line", "Verified"},
+		{"Project", "Scanner", "Rule", "File", "Line", "Secret", "Verified"},
 	}
 	for _, r := range results {
 		for _, f := range r.Findings {
@@ -266,6 +268,7 @@ func renderSecretScanText(w io.Writer, results []secretscan.ScanResult, summary 
 				f.RuleID,
 				f.File,
 				line,
+				displaySecret(f.Secret),
 				verified,
 			})
 		}
@@ -281,4 +284,11 @@ func renderSecretScanText(w io.Writer, results []secretscan.ScanResult, summary 
 	}
 	_, err = fmt.Fprintln(w, s)
 	return err
+}
+
+func displaySecret(secret string) string {
+	if strings.IndexFunc(secret, unicode.IsControl) >= 0 {
+		return strconv.QuoteToGraphic(secret)
+	}
+	return secret
 }

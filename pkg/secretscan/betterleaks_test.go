@@ -62,7 +62,7 @@ func TestBetterleaksReport(t *testing.T) {
 	summary := strings.Replace(betterleaksClean, `"num_findings":0`, `"num_findings":1`, 1)
 	completed := betterleaksFinding + "\n" + summary
 	got, err := parseBetterleaksOutput(strings.NewReader(completed))
-	want := SecretFinding{Scanner: "betterleaks", RuleID: "fixture", Description: "Test marker", File: "example.txt", Line: 2, Entropy: 3.78, Secret: "****"}
+	want := SecretFinding{Scanner: "betterleaks", RuleID: "fixture", Description: "Test marker", File: "example.txt", Line: 2, Entropy: 3.78, Secret: "private fixture"}
 	if err != nil || len(got) != 1 || got[0] != want {
 		t.Fatalf("finding = %+v, err = %v", got, err)
 	}
@@ -98,18 +98,34 @@ func TestRunBetterleaks(t *testing.T) {
 	t.Setenv("BETTERLEAKS_CONFIG", "")
 	t.Setenv("BETTERLEAKS_CONFIG_TOML", "")
 	installTestScanner(t, dir, "betterleaks", `#!/bin/sh
-[ "$#" -eq 9 ] && [ "$1 $2 $3 $4 $5 $6 $7 $8" = "filesystem --redact=100 --validate=false --analyze=false --exit-code=0 --jsonl --output=- --" ] && [ "$9" = "-sample path" ] || exit 9
+[ "$*" = "$EXPECT_ARGS" ] || exit 9
 printf '%s\n' "$TEST_REPORT"
 printf 'private diagnostic' >&2
 exit "$TEST_STATUS"
 `)
 	t.Setenv("TEST_REPORT", betterleaksClean)
 	t.Setenv("TEST_STATUS", "0")
-	if got, err := runBetterleaks(t.Context(), "-sample path"); err != nil || len(got) != 0 {
-		t.Fatalf("clean scan = %v, err = %v", got, err)
+	for _, tc := range []struct {
+		name   string
+		redact bool
+	}{
+		{name: "unredacted"},
+		{name: "redacted", redact: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := "filesystem --validate=false --analyze=false --exit-code=0 --jsonl --output=-"
+			if tc.redact {
+				args += " --redact=100"
+			}
+			t.Setenv("EXPECT_ARGS", args+" -- -sample path")
+			if got, err := runBetterleaks(t.Context(), "-sample path", ScanOptions{Redact: tc.redact}); err != nil || len(got) != 0 {
+				t.Fatalf("clean scan = %v, err = %v", got, err)
+			}
+		})
 	}
 	t.Setenv("TEST_STATUS", "2")
-	got, err := runBetterleaks(t.Context(), "-sample path")
+	t.Setenv("EXPECT_ARGS", "filesystem --validate=false --analyze=false --exit-code=0 --jsonl --output=- -- -sample path")
+	got, err := runBetterleaks(t.Context(), "-sample path", ScanOptions{})
 	var exitErr *exec.ExitError
 	if len(got) != 0 || !errors.As(err, &exitErr) || exitErr.ExitCode() != 2 || strings.Contains(err.Error(), "private diagnostic") {
 		t.Fatalf("scanner failure = %v, err = %v", got, err)
@@ -148,13 +164,17 @@ regex = "offline_fixture_[0-9]{4}"
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("BETTERLEAKS_CONFIG", tc.file)
 			t.Setenv("BETTERLEAKS_CONFIG_TOML", tc.inline)
-			got, err := runBetterleaks(t.Context(), repo)
+			got, err := runBetterleaks(t.Context(), repo, ScanOptions{})
 			if err != nil || len(got) != 1 {
 				t.Fatalf("expected one working-tree finding, got %v, err = %v", got, err)
 			}
 			f := got[0]
-			if f.RuleID != "fixture" || filepath.Base(f.File) != "example.txt" || f.Line != 2 || f.Secret != "****" {
+			if f.RuleID != "fixture" || filepath.Base(f.File) != "example.txt" || f.Line != 2 || f.Secret != "offline_fixture_1234" {
 				t.Errorf("unexpected finding: %+v", f)
+			}
+			redacted, err := runBetterleaks(t.Context(), repo, ScanOptions{Redact: true})
+			if err != nil || len(redacted) != 1 || redacted[0].Secret != "REDACTED" {
+				t.Errorf("redacted finding = %+v, err = %v", redacted, err)
 			}
 		})
 	}

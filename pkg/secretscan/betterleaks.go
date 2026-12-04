@@ -13,15 +13,18 @@ import (
 const betterleaksName = "betterleaks"
 
 func betterleaksScanner() *Scanner {
-	return &Scanner{Name: betterleaksName, BinaryName: betterleaksName, scanFn: runBetterleaks}
+	return &Scanner{Name: betterleaksName, BinaryName: betterleaksName, scanWithOptionsFn: runBetterleaks}
 }
 
-func runBetterleaks(ctx context.Context, repoPath string) ([]SecretFinding, error) {
+func runBetterleaks(ctx context.Context, repoPath string, opts ScanOptions) ([]SecretFinding, error) {
 	scanCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := exec.CommandContext(scanCtx, betterleaksName, "filesystem",
-		"--redact=100", "--validate=false", "--analyze=false", "--exit-code=0",
-		"--jsonl", "--output=-", "--", repoPath)
+	args := []string{"filesystem", "--validate=false", "--analyze=false", "--exit-code=0", "--jsonl", "--output=-"}
+	if opts.Redact {
+		args = append(args, "--redact=100")
+	}
+	args = append(args, "--", repoPath)
+	cmd := exec.CommandContext(scanCtx, betterleaksName, args...)
 	policyPath, err := configureBetterleaks(cmd)
 	if err != nil {
 		return nil, err
@@ -65,6 +68,8 @@ type betterleaksRecord struct {
 		} `json:"location"`
 		Match struct {
 			Entropy float64 `json:"entropy"`
+			Full    string  `json:"full"`
+			Value   string  `json:"value"`
 		} `json:"match"`
 	} `json:"finding"`
 	Scan *struct {
@@ -106,6 +111,10 @@ func parseBetterleaksOutput(r io.Reader) ([]SecretFinding, error) {
 		if f == nil || f.RuleID == "" {
 			return nil, errors.New("betterleaks finding is missing its rule ID")
 		}
+		secret := f.Match.Value
+		if secret == "" {
+			secret = f.Match.Full
+		}
 		findings = append(findings, SecretFinding{
 			Scanner:     betterleaksName,
 			RuleID:      f.RuleID,
@@ -113,7 +122,7 @@ func parseBetterleaksOutput(r io.Reader) ([]SecretFinding, error) {
 			File:        f.Location.Path,
 			Line:        f.Location.StartLine,
 			Entropy:     f.Match.Entropy,
-			Secret:      "****",
+			Secret:      secret,
 		})
 	}
 	if !complete {

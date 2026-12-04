@@ -37,13 +37,15 @@ Scanning:
 - `--clone-depth`          Git clone depth, 0 = full history (default: 1)
 - `--concurrency`          Number of concurrent clone+scan workers (default: 4)
 - `--scan-dir`             Scan pre-cloned repos in this directory (skips clone)
-- `--discard-repos-after-scanning`  Remove repos after scanning to save disk (default: false)
+- `--discard-repos-after-scanning`  Remove repos cloned by this run after scanning (default: false)
 
 Output:
 - `-o, --output-dir`       Directory for cloned repos (required unless `--scan-dir`)
 - `--output`               Write output to file (default: stdout)
 - `--format`               Output format: `text`, `json`, `jsonl`
-- `--redact`               Redact secret values in output (default: false)
+- `--redact`               Mask secret values in scanner output, reports, and storage (default: false). Without this flag, the text and structured reports include the matched value.
+
+You can reuse an `--output-dir` when switching scanners. GoGatoZ scans each matching checkout at its current revision, including local edits, and clones any missing projects. Choose a fresh output directory to fetch the latest revision or apply a different clone depth. A project path occupied by unrelated files or a different repository is reported as a conflict.
 
 Global flags (--token, --gitlab-url, --verbose, --insecure-skip-tls-verify, --ca-cert, rate/HTTP tuning) apply as usual.
 
@@ -129,8 +131,9 @@ These commands are complementary -- use both for full coverage.
 
 ## Notes
 
-- Use `--discard-repos-after-scanning` when disk space is limited. Results are written to stdout/file before repos are removed.
+- Use `--discard-repos-after-scanning` when disk space is limited. Reused checkouts are retained.
 - The `--clone-depth 0` flag fetches commit history for the retained clone. At every depth, scanners examine files in the current working tree. Files removed in earlier revisions are outside this scan.
-- Betterleaks runs in filesystem mode, skips `.git` metadata, and disables provider validation and analysis. Its findings are fully redacted even when `--redact` is omitted. Rule IDs, file paths, and line numbers identify findings for remediation. Gitleaks also redacts matched values before returning its report.
+- All supported scanners include matched values by default. With `--redact`, Betterleaks and Gitleaks redact their reports before GoGatoZ parses them, while GoGatoZ masks values returned by TruffleHog and Titus before rendering or persistence. A redacted result cannot later be unmasked. Rerun the scan without `--redact` to retrieve the value.
+- Betterleaks runs in filesystem mode, skips `.git` metadata, and disables provider validation and analysis.
 - The CLI writes partial results and exits with an error if any project scan fails.
 - Respect GitLab rate limits when scanning many projects. Use `--concurrency` and the global rate/retry flags to tune throughput.

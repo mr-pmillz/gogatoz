@@ -16,9 +16,15 @@ const DefaultScanner = betterleaksName
 
 // Scanner runs a secret detection tool against a local directory.
 type Scanner struct {
-	Name       string
-	BinaryName string
-	scanFn     func(ctx context.Context, repoPath string) ([]SecretFinding, error)
+	Name              string
+	BinaryName        string
+	scanFn            func(ctx context.Context, repoPath string) ([]SecretFinding, error)
+	scanWithOptionsFn func(ctx context.Context, repoPath string, opts ScanOptions) ([]SecretFinding, error)
+}
+
+// ScanOptions controls scanner output.
+type ScanOptions struct {
+	Redact bool
 }
 
 // Available reports whether the scanner binary is on PATH.
@@ -29,6 +35,14 @@ func (s *Scanner) Available() bool {
 
 // Scan runs the scanner against the given repo path and returns findings.
 func (s *Scanner) Scan(ctx context.Context, repoPath string) ([]SecretFinding, error) {
+	return s.ScanWithOptions(ctx, repoPath, ScanOptions{})
+}
+
+// ScanWithOptions runs the scanner with the requested output controls.
+func (s *Scanner) ScanWithOptions(ctx context.Context, repoPath string, opts ScanOptions) ([]SecretFinding, error) {
+	if s.scanWithOptionsFn != nil {
+		return s.scanWithOptionsFn(ctx, repoPath, opts)
+	}
 	return s.scanFn(ctx, repoPath)
 }
 
@@ -195,14 +209,19 @@ func parseTrufflehogOutput(data []byte) ([]SecretFinding, error) {
 
 func gitleaksScanner() *Scanner {
 	return &Scanner{
-		Name:       "gitleaks",
-		BinaryName: "gitleaks",
-		scanFn:     runGitleaks,
+		Name:              "gitleaks",
+		BinaryName:        "gitleaks",
+		scanWithOptionsFn: runGitleaks,
 	}
 }
 
-func runGitleaks(ctx context.Context, repoPath string) ([]SecretFinding, error) {
-	cmd := exec.CommandContext(ctx, "gitleaks", "dir", "--exit-code", "0", "--redact=100", "--report-format", "json", "--report-path", "-", "--", repoPath)
+func runGitleaks(ctx context.Context, repoPath string, opts ScanOptions) ([]SecretFinding, error) {
+	args := []string{"dir", "--exit-code", "0", "--report-format", "json", "--report-path", "-"}
+	if opts.Redact {
+		args = append(args, "--redact=100")
+	}
+	args = append(args, "--", repoPath)
+	cmd := exec.CommandContext(ctx, "gitleaks", args...)
 	cmd.Stderr = io.Discard // scanner diagnostics can contain matched input
 	output, err := cmd.Output()
 	if err != nil {
@@ -222,6 +241,7 @@ type gitleaksResult struct {
 	Date        string  `json:"Date"`
 	Entropy     float64 `json:"Entropy"`
 	Fingerprint string  `json:"Fingerprint"`
+	Secret      string  `json:"Secret"`
 }
 
 func parseGitleaksOutput(data []byte) ([]SecretFinding, error) {
@@ -241,7 +261,7 @@ func parseGitleaksOutput(data []byte) ([]SecretFinding, error) {
 			Description: r.Description,
 			File:        r.File,
 			Line:        r.StartLine,
-			Secret:      "****",
+			Secret:      r.Secret,
 			Entropy:     r.Entropy,
 			Commit:      r.Commit,
 			Author:      r.Author,
