@@ -2,9 +2,11 @@ package bloodhound
 
 import (
 	"archive/zip"
+	"cmp"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 )
 
 // Export writes a BloodHound-CE compatible ZIP to outputPath containing
@@ -65,13 +67,20 @@ func writeGraphData(zw *zip.Writer, b *Builder) error {
 		return fmt.Errorf("create streaming writer: %w", err)
 	}
 
-	for _, node := range b.Nodes() {
+	nodes := b.Nodes()
+	slices.SortFunc(nodes, func(a, b *Node) int { return cmp.Compare(a.ID, b.ID) })
+	for _, node := range nodes {
 		if err := sw.WriteNode(node); err != nil {
 			return fmt.Errorf("write node %s: %w", node.ID, err)
 		}
 	}
 
-	for _, edge := range b.Edges() {
+	edges := slices.Clone(b.Edges())
+	edges = slices.DeleteFunc(edges, func(edge *Edge) bool { return edge == nil })
+	slices.SortStableFunc(edges, func(a, b *Edge) int {
+		return cmp.Or(cmp.Compare(a.Start.Value, b.Start.Value), cmp.Compare(a.End.Value, b.End.Value), cmp.Compare(a.Kind, b.Kind))
+	})
+	for _, edge := range edges {
 		if err := sw.WriteEdge(edge); err != nil {
 			return fmt.Errorf("write edge: %w", err)
 		}

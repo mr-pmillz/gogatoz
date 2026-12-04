@@ -20,12 +20,12 @@ var (
 
 var dedupCmd = &cobra.Command{
 	Use:   "dedup",
-	Short: "Deduplicate JSONL output by project ID",
-	Long: `Deduplicate GoGatoZ search or enumerate JSONL output by project ID.
+	Short: "Deduplicate JSON or JSONL output by project ID",
+	Long: `Deduplicate GoGatoZ search or enumerate JSON arrays or JSONL output by project ID.
 
-Reads JSONL from stdin or a file and removes duplicate entries, keeping
-the first occurrence. Works with both search output ("id" field) and
-enumerate output ("project_id" field).
+Reads JSON arrays or JSONL from stdin or a file and removes duplicate entries,
+retaining the first occurrence. It accepts search output ("id" field) and
+enumerate output ("project_id" field), preserving numeric IDs above 2^53 exactly.
 
 Examples:
   # Pipe from search to enumerate via dedup
@@ -41,7 +41,7 @@ Examples:
 
 func init() {
 	parseCmd.AddCommand(dedupCmd)
-	dedupCmd.Flags().StringVarP(&dedupInput, "input", "i", "-", "Input file path or '-' for stdin")
+	dedupCmd.Flags().StringVarP(&dedupInput, "input", "i", "-", "JSON array or JSONL file path, or '-' for stdin")
 	dedupCmd.Flags().StringVar(&dedupFormat, "format", "", "Output format: text|json|jsonl (default: auto-detect)")
 	dedupCmd.Flags().StringVarP(&dedupOutput, "output", "o", "", "Write output to file (default: stdout)")
 }
@@ -83,43 +83,16 @@ func runDedup(cmd *cobra.Command, args []string) error {
 	}
 
 	// Read and deduplicate
-	seen := map[int64]struct{}{}
-	var unique []map[string]any
-	var total, dupes, skipped int
-
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 1<<20), 10<<20) // 10 MB max line
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		total++
-		var obj map[string]any
-		if err := json.Unmarshal([]byte(line), &obj); err != nil {
-			skipped++
-			continue
-		}
-		pid, ok := extractProjectID(obj)
-		if !ok {
-			skipped++
-			continue
-		}
-		if _, exists := seen[pid]; exists {
-			dupes++
-			continue
-		}
-		seen[pid] = struct{}{}
-		unique = append(unique, obj)
-	}
-	if err := scanner.Err(); err != nil {
+	// Read and deduplicate
+	summary, err := deduplicateInput(r)
+	if err != nil {
 		return fmt.Errorf("read input: %w", err)
 	}
 
 	// Stats to stderr
-	fmt.Fprintf(cmd.ErrOrStderr(), "Deduplicated: %d unique from %d total (%d duplicates removed", len(unique), total, dupes)
-	if skipped > 0 {
-		fmt.Fprintf(cmd.ErrOrStderr(), ", %d lines skipped", skipped)
+	fmt.Fprintf(cmd.ErrOrStderr(), "Deduplicated: %d unique from %d total (%d duplicates removed", len(summary.records), summary.total, summary.duplicates)
+	if summary.skipped > 0 {
+		fmt.Fprintf(cmd.ErrOrStderr(), ", %d lines skipped", summary.skipped)
 	}
 	fmt.Fprintln(cmd.ErrOrStderr(), ")")
 
@@ -154,11 +127,11 @@ func runDedup(cmd *cobra.Command, args []string) error {
 	case fmtJSON:
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
-		return enc.Encode(unique)
+		return enc.Encode(summary.records)
 	case fmtJSONL:
-		return writeDedupJSONL(w, unique)
+		return writeDedupJSONL(w, summary.records)
 	default:
-		return writeDedupPTerm(w, unique)
+		return writeDedupPTerm(w, summary.records)
 	}
 }
 

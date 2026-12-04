@@ -62,3 +62,6 @@ NEW_FEATURES.md
 .claude/reviews/
 .claude/worktrees/
 scrape_gitlab_ci.mjs
+
+.gogatoz.yaml
+*.json

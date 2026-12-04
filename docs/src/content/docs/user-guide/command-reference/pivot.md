@@ -69,7 +69,19 @@ This will:
 | Flag | Description |
 |------|-------------|
 | `-t, --target` | Project ID or path (repeatable) |
-| `--external-url` | URL reachable from CI runners for callback (required unless `--dry-run`) |
+| `--external-url` | Direct URL reachable from CI runners for callback (one URL form required unless `--dry-run`) |
+| `--external-url-file` | Path to a private file containing the callback URL (alternative to `--external-url`) |
+
+The URL file must be a regular file with `0400` or `0600` permissions and contain exactly one non-empty URL. Combining `--external-url` with `--external-url-file` is rejected.
+
+For example, to keep the callback URL out of process arguments:
+
+```bash
+gogatoz pivot \
+  -t org/project1 \
+  --external-url-file /run/secrets/pivot-external-url \
+  --max-depth 2
+```
 
 ### Limits & Control
 
@@ -202,7 +214,7 @@ All exploitable findings are attacked using secrets exfiltration with HTTP callb
 ## Limitations
 
 - **Protected variables** are only injected into pipelines running on protected branches. The pivot command creates branches that are typically not protected, so protected CI variables will not be exfiltrated.
-- **Runner reachability** — the `--external-url` must be routable from the CI runner's network. Use tunneling (ngrok, Cloudflare Tunnel) if runners are in isolated networks.
+- **Runner reachability** — the configured external URL must be routable from the CI runner's network. Use tunneling (ngrok, Cloudflare Tunnel) if runners are in isolated networks.
 - **Pipeline startup delay** — runners may be busy. The per-target receive timeout is 5 minutes.
 - **CI_JOB_TOKEN** has limited scope and short lifetime, so it's identified but not used for further pivoting.
 

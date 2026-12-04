@@ -16,10 +16,10 @@ import (
 // secretScanTool is the MCP tool definition for secret scanning.
 var secretScanTool = &mcp.Tool{
 	Name: "secretscan_projects",
-	Description: `Clone GitLab projects and scan for secrets using external tools (TruffleHog, Gitleaks, Titus).
+	Description: `Clone GitLab projects and scan their working trees for secrets. Betterleaks is the default scanner.
 
 Discovers projects matching filters, clones them locally, runs secret scanning tools, and returns findings.
-Requires at least one scanner tool (trufflehog, gitleaks, or titus) installed on the host.
+The selected scanners must be installed on the host.
 
 Supports authenticated scanning (with GitLab token) and unauthenticated scanning for public projects.
 Use search_projects first to identify targets, then secretscan_projects to clone and scan them.`,
@@ -32,12 +32,12 @@ type secretScanInput struct {
 	Visibility   string `json:"visibility"     jsonschema:"Filter: public, internal, private"`
 	PerPage      int64  `json:"per_page"       jsonschema:"Results per page (default 50)"`
 	MaxPages     int64  `json:"max_pages"      jsonschema:"Max pages to fetch (0=unlimited)"`
-	Scanners     string `json:"scanners"       jsonschema:"Scanners: trufflehog,gitleaks,titus or auto (default: auto)"`
+	Scanners     string `json:"scanners,omitempty" jsonschema:"Comma-separated scanner names (betterleaks, trufflehog, gitleaks, titus) or auto for all installed scanners. Defaults to betterleaks."`
 	Concurrency  int    `json:"concurrency"    jsonschema:"Concurrent scanning workers (default 4)"`
-	DiscardRepos bool   `json:"discard_repos"  jsonschema:"Remove repos after scanning to save disk space"`
-	CloneDepth   int    `json:"clone_depth"    jsonschema:"Git clone depth (default 1, 0=full history)"`
-	OutputDir    string `json:"output_dir"     jsonschema:"Directory for cloned repos (default: temp dir)"`
-	Redact       bool   `json:"redact"         jsonschema:"Redact secret values in results"`
+	DiscardRepos bool   `json:"discard_repos"  jsonschema:"Remove only repos cloned by this run after scanning"`
+	CloneDepth   *int   `json:"clone_depth,omitempty" jsonschema:"Depth for new clones (default 1, 0 fetches full history). Scanners examine the working tree."`
+	OutputDir    string `json:"output_dir"     jsonschema:"Directory for clones (defaults to a temporary directory). Repeat scans reuse matching local checkouts as-is."`
+	Redact       bool   `json:"redact"         jsonschema:"Mask secret values in scanner output, results, and storage"`
 }
 
 type secretFindingOut struct {
@@ -67,6 +67,7 @@ type secretScanProjectOut struct {
 }
 
 type secretScanSummaryOut struct {
+	FailedProjects       int            `json:"failed_projects"`
 	TotalProjects        int            `json:"total_projects"`
 	TotalFindings        int            `json:"total_findings"`
 	ProjectsWithFindings int            `json:"projects_with_findings"`
@@ -99,11 +100,18 @@ func (s *Server) handleSecretScan(
 		}
 	}
 
+	cloneDepth := 0
+	fullHistory := false
+	if input.CloneDepth != nil {
+		cloneDepth = *input.CloneDepth
+		fullHistory = cloneDepth == 0
+	}
 	opts := secretscan.Options{
 		OutputDir:    outputDir,
 		Scanners:     input.Scanners,
 		Concurrency:  input.Concurrency,
-		CloneDepth:   input.CloneDepth,
+		CloneDepth:   cloneDepth,
+		FullHistory:  fullHistory,
 		DiscardRepos: input.DiscardRepos,
 		Redact:       input.Redact,
 		Query:        input.Query,
@@ -125,6 +133,7 @@ func (s *Server) handleSecretScan(
 	out := secretScanOutput{
 		Results: make([]secretScanProjectOut, len(results)),
 		Summary: secretScanSummaryOut{
+			FailedProjects:       summary.FailedProjects,
 			TotalProjects:        summary.TotalProjects,
 			TotalFindings:        summary.TotalFindings,
 			ProjectsWithFindings: summary.ProjectsWithFindings,

@@ -28,6 +28,7 @@ GoGatoZ scans GitLab projects for CI/CD vulnerabilities and can enumerate and at
       --rate-rps float               Max requests per second to GitLab API (token bucket) (default 8)
       --retry-max int                Max retry attempts on 429/5xx responses (1 disables retries) (default 3)
       --token string                 GitLab Personal Access Token (or set GITLAB_TOKEN)
+      --token-file string            Path to a 0400/0600 file containing the GitLab Personal Access Token
       --user-agent string            Custom User-Agent header (optional)
   -v, --verbose                      Verbose logging
 ```

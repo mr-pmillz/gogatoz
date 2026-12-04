@@ -1,5 +1,5 @@
 // Package secretscan clones GitLab projects and scans them for secrets
-// using external CLI tools (TruffleHog, Gitleaks, Titus).
+// using Betterleaks or other external CLI tools.
 package secretscan
 
 // ScanResult captures the outcome for a single project scanned by one or more tools.
@@ -34,6 +34,7 @@ type SecretFinding struct {
 // Summary aggregates statistics across all scanned projects.
 type Summary struct {
 	TotalProjects        int            `json:"total_projects"`
+	FailedProjects       int            `json:"failed_projects"`
 	TotalFindings        int            `json:"total_findings"`
 	ProjectsWithFindings int            `json:"projects_with_findings"`
 	ByScanner            map[string]int `json:"by_scanner"`
@@ -48,6 +49,9 @@ func BuildSummary(results []ScanResult) Summary {
 		BySeverity:    make(map[string]int),
 	}
 	for _, r := range results {
+		if r.Error != "" {
+			s.FailedProjects++
+		}
 		s.TotalFindings += r.FindingsCount
 		if r.FindingsCount > 0 {
 			s.ProjectsWithFindings++

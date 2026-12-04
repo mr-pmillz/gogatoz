@@ -20,7 +20,7 @@ GoGatoZ discovers GitLab projects, scans their CI/CD configurations for security
 - **Deps** -- audit lockfiles and CycloneDX/SPDX SBOMs in-process with native depx malicious-package intelligence
 - **Attack** -- 15+ exploitation modules: CI injection, secrets exfiltration, deploy keys, runner-on-runner, AI poisoning, supply chain attacks, and more
 - **Pivot** -- automated BFS lateral movement: enumerate, attack, harvest tokens, validate, and repeat at depth
-- **SecretScan** -- clone and scan repos for leaked secrets via TruffleHog, Gitleaks, or Titus
+- **SecretScan** scans repository working trees for leaked secrets using Betterleaks by default.
 - **BloodHound** -- export CI/CD attack surface graphs to BloodHound-CE with 10 pre-built Cypher attack path queries
 - **Report** -- generate HTML, SARIF, GitLab SAST, JSON, JSONL, or text reports with interactive charts
 - **Notify** -- send findings to Discord, Apprise, or raw webhooks
@@ -77,6 +77,10 @@ gogatoz search -q "runner" --format jsonl \
 ```
 
 For self-hosted GitLab instances, set `--gitlab-url` or `export GITLAB_URL=https://gitlab.internal`. Use `--insecure-skip-tls-verify` or `--ca-cert /path/to/ca.pem` for custom TLS.
+
+To keep the PAT out of process arguments and environment variables, pass `--token-file /run/secrets/gitlab-token` or set `GOGATOZ_TOKEN_FILE` to that path. Put the token alone in a regular file with mode `0400` or `0600`. On Windows, restrict its ACL to your account, SYSTEM and Administrators. Use flags, environment variables or an explicitly selected `--config` for the file path and GitLab connection settings. Direct token input and file input are mutually exclusive. The same file permissions apply to BloodHound's `--token-id-file` and `--token-key-file`.
+
+Guarded BloodHound operations bind the receiver UUID to the instance URL and base path. Receipts written before destination binding require reconciliation with the original instance before starting a new receiver.
 
 ## Commands
 
@@ -299,23 +303,17 @@ Key flags: `--external-url`, `--max-depth`, `--max-targets`, `--max-credentials`
 
 ### secretscan
 
-Clone GitLab projects and scan for leaked secrets using external tools.
+Scan local checkouts or clone GitLab projects and scan their working trees. All supported scanners include matched values by default. Pass `--redact` to mask them in scanner output, reports, and storage.
 
 ```bash
-# Auto-detect scanners and scan
-gogatoz secretscan --query "infra" --output-dir ./repos --concurrency 8
+# Scan local checkouts with Betterleaks
+gogatoz secretscan --scan-dir ./existing-repos
 
-# Specific scanners
-gogatoz secretscan --query "deploy" -o ./repos --scanners trufflehog,gitleaks
-
-# Scan pre-cloned repos
-gogatoz secretscan --scan-dir ./existing-repos --redact
-
-# Unauthenticated scan of public projects
-gogatoz secretscan --query "ci" -o ./repos --no-token --visibility public
+# Select multiple installed scanners
+gogatoz secretscan --scan-dir ./existing-repos --scanners betterleaks,trufflehog --redact
 ```
 
-Supported scanners (must be on PATH): TruffleHog, Gitleaks, Titus. Use `--scanners auto` (default) to detect all available.
+The container images include Git, Betterleaks, and TruffleHog. On the host, install Betterleaks v2 on your `PATH` for the default scan. You can also select TruffleHog, Gitleaks, or Titus by name, or pass `--scanners auto` to run all installed scanners. Authenticated clones use a short-lived private Git credential helper. A clone with `--clone-depth 0` retains full history. Scans at every depth examine files in the working tree.
 
 ### Bloodhound
 
@@ -440,14 +438,14 @@ gogatoz query sessions --format json        # JSON output
 
 ### parse
 
-Transform and deduplicate GoGatoZ output locally (no GitLab token required).
+Transform and deduplicate GoGatoZ JSON arrays or JSONL output locally (no GitLab token required). Exact positive 64-bit project IDs are preserved without floating-point rounding. Input is bounded when read from retained results; materialization for report/BloodHound input accepts at most 100,000 enumerated records and fails rather than truncating a larger input.
 
 ```bash
 # Dedup search results before enumerate
 gogatoz search -q "vuln" --format jsonl | gogatoz parse dedup | gogatoz enumerate --input -
 
 # Dedup a file
-gogatoz parse dedup --input all-search.jsonl --output targets.jsonl
+gogatoz parse dedup --input all-search.json --output targets.jsonl  # JSON array
 ```
 
 ### api-server
@@ -523,6 +521,7 @@ include-depth: 3
 | Variable                         | Description                                                                  | Default                             |
 |----------------------------------|------------------------------------------------------------------------------|-------------------------------------|
 | `GITLAB_TOKEN`                   | GitLab PAT (scopes: `api`, `read_repository`; `write_repository` for attack) | --                                  |
+| `GOGATOZ_TOKEN_FILE`             | Private file containing the GitLab PAT (`--token-file`)                      | --                                  |
 | `GITLAB_URL`                     | GitLab instance URL                                                          | `https://gitlab.com`                |
 | `GOGATOZ_CONFIG`                 | Config file path                                                             | --                                  |
 | `GOGATOZ_DB`                     | SQLite database path                                                         | `~/.local/share/gogatoz/results.db` |
@@ -538,6 +537,8 @@ include-depth: 3
 | `GOGATOZ_BH_URL`                 | BloodHound-CE instance URL                                                   | --                                  |
 | `GOGATOZ_BH_TOKEN_ID`            | BloodHound-CE API token ID                                                   | --                                  |
 | `GOGATOZ_BH_TOKEN_KEY`           | BloodHound-CE API token key                                                  | --                                  |
+| `GOGATOZ_BH_TOKEN_ID_FILE`       | Private file containing the BloodHound-CE token ID (`--token-id-file`)       | --                                  |
+| `GOGATOZ_BH_TOKEN_KEY_FILE`      | Private file containing the BloodHound-CE token key (`--token-key-file`)     | --                                  |
 | `APPRISE_URL`                    | Apprise API URL for notify                                                   | --                                  |
 | `DISCORD_WEBHOOK`                | Discord webhook URL for notify                                               | --                                  |
 | `GOGATOZ_HTTP_MAX_IDLE`          | HTTP MaxIdleConns                                                            | --                                  |

@@ -5,11 +5,36 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"slices"
 	"testing"
 
 	"github.com/mr-pmillz/gogatoz/pkg/analyze"
 	"github.com/mr-pmillz/gogatoz/pkg/enumerate"
 )
+
+func TestExportDeterministicArchive(t *testing.T) {
+	var original []byte
+	for iteration := range 32 {
+		b := NewBuilder("https://gitlab.example")
+		ids := []string{"red", "green", "blue"}
+		if iteration%2 == 0 {
+			slices.Reverse(ids)
+		}
+		for _, id := range ids {
+			b.addNode(&Node{ID: id})
+			b.addEdge(NewEdge(id, "group", "contains"))
+		}
+		var out bytes.Buffer
+		if err := ExportToWriter(b, &out); err != nil {
+			t.Fatal(err)
+		}
+		if iteration == 0 {
+			original = out.Bytes()
+		} else if !bytes.Equal(original, out.Bytes()) {
+			t.Fatal("rebuilding the same graph changed the ZIP")
+		}
+	}
+}
 
 func TestExportToWriter(t *testing.T) {
 	b := NewBuilder("https://gitlab.example.com")

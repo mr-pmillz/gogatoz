@@ -33,6 +33,26 @@ func TestOpen_InMemory(t *testing.T) {
 	}
 }
 
+// TestOpen_InMemoryPureGoDriver verifies the release build needs no CGO SQLite library.
+// It runs only when GOGATOZ_GITLAB_URL selects an available GitLab environment.
+func TestOpen_InMemoryPureGoDriver(t *testing.T) {
+	gitlabURL := os.Getenv("GOGATOZ_GITLAB_URL")
+	if gitlabURL == "" {
+		t.Skip("set GOGATOZ_GITLAB_URL to run the lab-backed pure-Go SQLite check")
+	}
+	st := openTestStore(t)
+	if err := st.CreateSession(&ScanSession{GitLabURL: gitlabURL, Status: "completed"}); err != nil {
+		t.Fatalf("CreateSession(): %v", err)
+	}
+	sessions, err := st.ListSessions(1)
+	if err != nil {
+		t.Fatalf("ListSessions(): %v", err)
+	}
+	if len(sessions) != 1 {
+		t.Fatalf("len(sessions) = %d, want 1", len(sessions))
+	}
+}
+
 func TestOpen_InvalidPath(t *testing.T) {
 	_, err := Open("/nonexistent/dir/that/should/fail/db.sqlite3")
 	if err == nil {

@@ -38,6 +38,16 @@ CLI flags (override env and config file):
 ./gogatoz --gitlab-url https://gitlab.com --token glpat_xxx enumerate -i projects.txt --json
 ```
 
+Private file input (keeps the token out of process arguments and environment variables):
+
+```bash
+install -m 600 /dev/null /run/secrets/gitlab-token
+# Store only the token in that file, without surrounding whitespace.
+./gogatoz --token-file /run/secrets/gitlab-token --gitlab-url https://gitlab.com enumerate -i projects.txt --json
+```
+
+BloodHound-CE has matching `--token-id-file` and `--token-key-file` inputs. A direct credential and its file input cannot be combined, and files must be regular `0400` or `0600` files rather than symlinks.
+
 Config file (.gogatoz.yaml):
 
 ```yaml

@@ -15,25 +15,26 @@ import (
 
 // Flags for pivot command
 var (
-	pivotTargets        []string
-	pivotGroups         []string
-	pivotExternalURL    string
-	pivotListenAddr     string
-	pivotRSAKeyPath     string
-	pivotMaxDepth       int
-	pivotMaxTargets     int
-	pivotMaxCreds       int
-	pivotTimeout        string
-	pivotConcurrency    int
-	pivotDryRun         bool
-	pivotCleanup        bool
-	pivotTLSCert        string
-	pivotTLSKey         string
-	pivotBranch         string
-	pivotFollowIncl     bool
-	pivotFetchRunners   bool
-	pivotAttackDelay    string
-	pivotReceiveTimeout string
+	pivotTargets         []string
+	pivotGroups          []string
+	pivotExternalURL     string
+	pivotExternalURLFile string
+	pivotListenAddr      string
+	pivotRSAKeyPath      string
+	pivotMaxDepth        int
+	pivotMaxTargets      int
+	pivotMaxCreds        int
+	pivotTimeout         string
+	pivotConcurrency     int
+	pivotDryRun          bool
+	pivotCleanup         bool
+	pivotTLSCert         string
+	pivotTLSKey          string
+	pivotBranch          string
+	pivotFollowIncl      bool
+	pivotFetchRunners    bool
+	pivotAttackDelay     string
+	pivotReceiveTimeout  string
 )
 
 var pivotCmd = &cobra.Command{
@@ -48,12 +49,26 @@ receive callback → extract tokens → validate → repeat at next depth.`,
 	RunE: runPivot,
 }
 
+// resolvePivotExternalURL resolves the direct or private-file callback URL and
+// enforces the non-dry-run requirement without changing the supplied URL.
+func resolvePivotExternalURL(path, direct string, dryRun bool) (string, error) {
+	externalURL, err := resolveCredentialValue("external-url", path, direct)
+	if err != nil {
+		return "", err
+	}
+	if !dryRun && strings.TrimSpace(externalURL) == "" {
+		return "", fmt.Errorf("--external-url is required (URL reachable from CI runners)")
+	}
+	return externalURL, nil
+}
+
 func runPivot(cmd *cobra.Command, _ []string) error {
 	if len(pivotTargets) == 0 && len(pivotGroups) == 0 {
 		return fmt.Errorf("at least one --target or --group is required")
 	}
-	if !pivotDryRun && strings.TrimSpace(pivotExternalURL) == "" {
-		return fmt.Errorf("--external-url is required (URL reachable from CI runners)")
+	externalURL, err := resolvePivotExternalURL(pivotExternalURLFile, pivotExternalURL, pivotDryRun)
+	if err != nil {
+		return err
 	}
 
 	w := cmd.OutOrStdout()
@@ -97,7 +112,7 @@ func runPivot(cmd *cobra.Command, _ []string) error {
 		AttackConcurrency: pivotConcurrency,
 		AttackBranch:      pivotBranch,
 		ListenAddr:        pivotListenAddr,
-		ExternalURL:       pivotExternalURL,
+		ExternalURL:       externalURL,
 		RSAKeyPath:        pivotRSAKeyPath,
 		TLSCertFile:       pivotTLSCert,
 		TLSKeyFile:        pivotTLSKey,
@@ -299,6 +314,7 @@ func init() {
 	pivotCmd.Flags().StringArrayVarP(&pivotTargets, "target", "t", nil, "Initial project targets (ID or path, repeatable)")
 	pivotCmd.Flags().StringArrayVar(&pivotGroups, "group", nil, "Group IDs to expand")
 	pivotCmd.Flags().StringVar(&pivotExternalURL, "external-url", "", "URL reachable from CI runners for callback")
+	pivotCmd.Flags().StringVar(&pivotExternalURLFile, "external-url-file", "", "Path to a 0400/0600 file containing the callback URL")
 	pivotCmd.Flags().StringVar(&pivotListenAddr, "listen", ":9443", "Callback server listen address")
 	pivotCmd.Flags().StringVar(&pivotRSAKeyPath, "rsa-key", "", "Path to existing RSA private key (auto-generates if empty)")
 	pivotCmd.Flags().IntVar(&pivotMaxDepth, "max-depth", 3, "Maximum pivot depth")
