@@ -20,7 +20,7 @@ GoGatoZ discovers GitLab projects, scans their CI/CD configurations for security
 - **Deps** -- audit lockfiles and CycloneDX/SPDX SBOMs in-process with native depx malicious-package intelligence
 - **Attack** -- 15+ exploitation modules: CI injection, secrets exfiltration, deploy keys, runner-on-runner, AI poisoning, supply chain attacks, and more
 - **Pivot** -- automated BFS lateral movement: enumerate, attack, harvest tokens, validate, and repeat at depth
-- **SecretScan** -- clone and scan repos for leaked secrets via TruffleHog, Gitleaks, or Titus
+- **SecretScan** scans repository working trees for leaked secrets using Betterleaks by default.
 - **BloodHound** -- export CI/CD attack surface graphs to BloodHound-CE with 10 pre-built Cypher attack path queries
 - **Report** -- generate HTML, SARIF, GitLab SAST, JSON, JSONL, or text reports with interactive charts
 - **Notify** -- send findings to Discord, Apprise, or raw webhooks
@@ -303,23 +303,17 @@ Key flags: `--external-url`, `--max-depth`, `--max-targets`, `--max-credentials`
 
 ### secretscan
 
-Clone GitLab projects and scan for leaked secrets using external tools.
+Scan local checkouts or clone GitLab projects and scan their working trees. Betterleaks reports the rule, file, and line with the matched value fully redacted.
 
 ```bash
-# Auto-detect scanners and scan
-gogatoz secretscan --query "infra" --output-dir ./repos --concurrency 8
+# Scan local checkouts with Betterleaks
+gogatoz secretscan --scan-dir ./existing-repos
 
-# Specific scanners
-gogatoz secretscan --query "deploy" -o ./repos --scanners trufflehog,gitleaks
-
-# Scan pre-cloned repos
-gogatoz secretscan --scan-dir ./existing-repos --redact
-
-# Unauthenticated scan of public projects
-gogatoz secretscan --query "ci" -o ./repos --no-token --visibility public
+# Select multiple installed scanners
+gogatoz secretscan --scan-dir ./existing-repos --scanners betterleaks,trufflehog --redact
 ```
 
-The supported scanners are TruffleHog, Gitleaks and Titus. The default `--scanners auto` detects those on PATH. The container images include Git, Gitleaks and TruffleHog. Authenticated clones use a short-lived private Git credential helper. A clone with `--clone-depth 0` retains full history. Scans at every depth examine files in the working tree.
+The container images include Git, Betterleaks, and TruffleHog. On the host, install Betterleaks v2 on your `PATH` for the default scan. You can also select TruffleHog, Gitleaks, or Titus by name, or pass `--scanners auto` to run all installed scanners. Authenticated clones use a short-lived private Git credential helper. A clone with `--clone-depth 0` retains full history. Scans at every depth examine files in the working tree.
 
 ### Bloodhound
 

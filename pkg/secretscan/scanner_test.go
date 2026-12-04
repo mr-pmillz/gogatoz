@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -159,7 +161,9 @@ func TestScanOneProject_discardRepos(t *testing.T) {
 }
 
 func TestRun_scanDir(t *testing.T) {
-	// Create a temp directory with repos
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX fixture executable")
+	}
 	root := t.TempDir()
 	for _, p := range []string{"org/repo1/.git", "org/repo2/.git"} {
 		if err := os.MkdirAll(filepath.Join(root, p), 0o750); err != nil {
@@ -167,35 +171,28 @@ func TestRun_scanDir(t *testing.T) {
 		}
 	}
 
-	// Override scanners to avoid needing real tools
-	// We'll test with ParseScanners which should fail since no tools installed
-	// So instead test the scan-dir discovery + fake scanner path
-	opts := Options{
-		ScanDir:     root,
-		Scanners:    "auto",
-		Concurrency: 2,
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	t.Setenv("BETTERLEAKS_CONFIG", "")
+	t.Setenv("BETTERLEAKS_CONFIG_TOML", "")
+	installTestScanner(t, dir, "betterleaks", "#!/bin/sh\nprintf '%s\\n' '"+betterleaksClean+"'\n")
+	got, err := Run(t.Context(), nil, "", Options{ScanDir: root, Concurrency: 2})
+	if err != nil || len(got) != 2 {
+		t.Fatalf("Run returned %d results, err = %v", len(got), err)
 	}
-
-	// This will fail because no scanners are installed in test env
-	_, err := Run(context.Background(), nil, "", opts)
-	if err == nil {
-		// If scanners ARE installed, that's fine too
-		return
-	}
-	// Expected: "no secret scanners found on PATH"
-	if !strings.Contains(err.Error(), "no secret scanners found") {
-		t.Errorf("unexpected error: %v", err)
+	for _, r := range got {
+		if r.Error != "" || !slices.Equal(r.Scanners, []string{"betterleaks"}) || r.FindingsCount != 0 {
+			t.Errorf("unexpected result for %s: %+v", r.PathWithNamespace, r)
+		}
 	}
 }
 
 func TestRun_noOutputDirOrScanDir(t *testing.T) {
-	_, err := Run(context.Background(), nil, "", Options{})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-	msg := err.Error()
-	// Validation order depends on PATH: scanner check runs before client check.
-	if !strings.Contains(msg, "GitLab client required") && !strings.Contains(msg, "no secret scanners found") {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	installTestScanner(t, dir, "betterleaks", "")
+	_, err := Run(t.Context(), nil, "", Options{})
+	if err == nil || !strings.Contains(err.Error(), "GitLab client required") {
 		t.Errorf("unexpected error: %v", err)
 	}
 }

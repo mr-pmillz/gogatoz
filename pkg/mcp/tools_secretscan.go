@@ -16,10 +16,10 @@ import (
 // secretScanTool is the MCP tool definition for secret scanning.
 var secretScanTool = &mcp.Tool{
 	Name: "secretscan_projects",
-	Description: `Clone GitLab projects and scan for secrets using external tools (TruffleHog, Gitleaks, Titus).
+	Description: `Clone GitLab projects and scan their working trees for secrets. Betterleaks is the default scanner and redacts matched values.
 
 Discovers projects matching filters, clones them locally, runs secret scanning tools, and returns findings.
-Requires at least one scanner tool (trufflehog, gitleaks, or titus) installed on the host.
+The selected scanners must be installed on the host.
 
 Supports authenticated scanning (with GitLab token) and unauthenticated scanning for public projects.
 Use search_projects first to identify targets, then secretscan_projects to clone and scan them.`,
@@ -32,7 +32,7 @@ type secretScanInput struct {
 	Visibility   string `json:"visibility"     jsonschema:"Filter: public, internal, private"`
 	PerPage      int64  `json:"per_page"       jsonschema:"Results per page (default 50)"`
 	MaxPages     int64  `json:"max_pages"      jsonschema:"Max pages to fetch (0=unlimited)"`
-	Scanners     string `json:"scanners"       jsonschema:"Scanners: trufflehog,gitleaks,titus or auto (default: auto)"`
+	Scanners     string `json:"scanners,omitempty" jsonschema:"Comma-separated scanner names (betterleaks, trufflehog, gitleaks, titus) or auto for all installed scanners. Defaults to betterleaks."`
 	Concurrency  int    `json:"concurrency"    jsonschema:"Concurrent scanning workers (default 4)"`
 	DiscardRepos bool   `json:"discard_repos"  jsonschema:"Remove repos after scanning to save disk space"`
 	CloneDepth   *int   `json:"clone_depth,omitempty" jsonschema:"Git clone depth (default 1, 0 fetches full history). Scanners examine the working tree."`

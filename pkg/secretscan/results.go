@@ -1,5 +1,5 @@
 // Package secretscan clones GitLab projects and scans them for secrets
-// using external CLI tools (TruffleHog, Gitleaks, Titus).
+// using Betterleaks or other external CLI tools.
 package secretscan
 
 // ScanResult captures the outcome for a single project scanned by one or more tools.

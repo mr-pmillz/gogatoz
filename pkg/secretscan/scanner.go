@@ -16,7 +16,7 @@ import (
 // Options controls secretscan behavior.
 type Options struct {
 	OutputDir   string
-	Scanners    string // "auto" or comma-separated
+	Scanners    string // Empty selects DefaultScanner. "auto" selects all installed scanners.
 	Concurrency int
 	CloneDepth  int
 	// FullHistory fetches all commits for the clone. Scanners examine the working tree.

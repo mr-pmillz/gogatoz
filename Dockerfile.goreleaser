@@ -1,10 +1,12 @@
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS tools
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS betterleaks
 ARG TARGETOS
 ARG TARGETARCH
-ARG GITLEAKS_VERSION=v8.30.1
+ARG BETTERLEAKS_VERSION=v2.0.0-rc.16
 RUN apk add --no-cache git ca-certificates
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH GOPATH=/out/gopath go install github.com/zricethezav/gitleaks/v8@${GITLEAKS_VERSION}
-RUN mkdir -p /out/tools && if [ -x /out/gopath/bin/gitleaks ]; then cp /out/gopath/bin/gitleaks /out/tools/gitleaks; else cp /out/gopath/bin/${TARGETOS}_${TARGETARCH}/gitleaks /out/tools/gitleaks; fi
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH GOPATH=/out/gopath go install -trimpath \
+    -ldflags="-s -w -X github.com/betterleaks/betterleaks/v2/version.Version=${BETTERLEAKS_VERSION}" \
+    github.com/betterleaks/betterleaks/v2@${BETTERLEAKS_VERSION}
+RUN mkdir -p /out/tools && if [ -x /out/gopath/bin/betterleaks ]; then cp /out/gopath/bin/betterleaks /out/tools/; else cp /out/gopath/bin/${TARGETOS}_${TARGETARCH}/betterleaks /out/tools/; fi
 
 FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS trufflehog
 ARG TARGETOS
@@ -30,9 +32,9 @@ ARG TARGETPLATFORM
 
 COPY entrypoint.sh /entrypoint.sh
 COPY $TARGETPLATFORM/gogatoz /usr/local/bin/gogatoz
-COPY --from=tools /out/tools/gitleaks /usr/local/bin/gitleaks
+COPY --from=betterleaks /out/tools/betterleaks /usr/local/bin/betterleaks
 COPY --from=trufflehog /out/trufflehog /usr/local/bin/trufflehog
-RUN chmod +x /entrypoint.sh /usr/local/bin/gogatoz /usr/local/bin/gitleaks /usr/local/bin/trufflehog && \
+RUN chmod +x /entrypoint.sh /usr/local/bin/gogatoz /usr/local/bin/betterleaks /usr/local/bin/trufflehog && \
     adduser -D -u 10001 gogatoz && \
     mkdir -p /home/gogatoz /work && chown -R 10001:10001 /home/gogatoz /work
 ENV HOME=/home/gogatoz

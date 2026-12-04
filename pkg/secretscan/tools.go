@@ -11,6 +11,9 @@ import (
 	"strings"
 )
 
+// DefaultScanner is the scanner used when callers omit the scanner list.
+const DefaultScanner = betterleaksName
+
 // Scanner runs a secret detection tool against a local directory.
 type Scanner struct {
 	Name       string
@@ -32,6 +35,7 @@ func (s *Scanner) Scan(ctx context.Context, repoPath string) ([]SecretFinding, e
 // AllScanners returns the full set of supported scanners.
 func AllScanners() []*Scanner {
 	return []*Scanner{
+		betterleaksScanner(),
 		trufflehogScanner(),
 		gitleaksScanner(),
 		titusScanner(),
@@ -49,15 +53,17 @@ func DetectScanners() []*Scanner {
 	return available
 }
 
-// ParseScanners parses a comma-separated scanner list. "auto" detects
-// available scanners. Returns an error if a named scanner is not recognized
-// or if no scanners are available.
+// ParseScanners selects the default, a comma-separated list, or all available
+// scanners when the caller explicitly requests "auto".
 func ParseScanners(csv string) ([]*Scanner, error) {
 	csv = strings.TrimSpace(csv)
-	if csv == "" || strings.EqualFold(csv, "auto") {
+	if csv == "" {
+		csv = DefaultScanner
+	}
+	if strings.EqualFold(csv, "auto") {
 		scanners := DetectScanners()
 		if len(scanners) == 0 {
-			return nil, fmt.Errorf("no secret scanners found on PATH (install trufflehog, gitleaks, or titus)")
+			return nil, fmt.Errorf("no secret scanners found on PATH (install betterleaks, trufflehog, gitleaks, or titus)")
 		}
 		return scanners, nil
 	}
@@ -76,7 +82,7 @@ func ParseScanners(csv string) ([]*Scanner, error) {
 		}
 		s, ok := byName[name]
 		if !ok {
-			return nil, fmt.Errorf("unknown scanner %q: use trufflehog, gitleaks, or titus", name)
+			return nil, fmt.Errorf("unknown scanner %q: use betterleaks, trufflehog, gitleaks, or titus", name)
 		}
 		if !s.Available() {
 			return nil, fmt.Errorf("scanner %q not found on PATH", name)

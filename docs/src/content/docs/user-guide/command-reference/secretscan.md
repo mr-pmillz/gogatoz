@@ -3,7 +3,7 @@ title: Secretscan Command
 description: Clone and scan repos for secrets
 ---
 
-The secretscan command discovers GitLab projects, clones them locally, and scans each repository for secrets using TruffleHog, Gitleaks, and/or Titus. Use it to find hardcoded credentials, API keys, and tokens across project repositories.
+The `secretscan` command uses Betterleaks by default to find hardcoded secrets in repository working trees. Scan existing checkouts with `--scan-dir`, or let GoGatoZ discover and clone GitLab projects.
 
 ## Basic Usage
 
@@ -18,7 +18,7 @@ export GITLAB_TOKEN=glpat_xxx
 export GITLAB_URL=https://gitlab.com   # optional, defaults to https://gitlab.com
 ```
 
-You can also pass --token and --gitlab-url flags explicitly, or use `--no-token` for public projects. To avoid putting the token in argv or environment variables, use `--token-file /run/secrets/gitlab-token` with a `0400`/`0600` regular file. Authenticated clones invoke Git with a short-lived private credential helper, never a token-bearing URL in process arguments. The provided images include Git, Gitleaks, and TruffleHog.
+You can also pass --token and --gitlab-url flags explicitly, or use `--no-token` for public projects. To avoid putting the token in argv or environment variables, use `--token-file /run/secrets/gitlab-token` with a `0400`/`0600` regular file. Authenticated clones invoke Git with a short-lived private credential helper, never a token-bearing URL in process arguments. The provided images include Git, Betterleaks, and TruffleHog.
 
 ## Options
 
@@ -33,7 +33,7 @@ Project discovery:
 - `--max-pages`            Maximum pages to fetch, 0 = unlimited (default: 0)
 
 Scanning:
-- `--scanners`             Scanners to use: `auto`, `trufflehog`, `gitleaks`, `titus` (default: `auto`)
+- `--scanners`             Defaults to `betterleaks`. Accepts a comma-separated list of `betterleaks`, `trufflehog`, `gitleaks`, and `titus`, or `auto` for all installed scanners.
 - `--clone-depth`          Git clone depth, 0 = full history (default: 1)
 - `--concurrency`          Number of concurrent clone+scan workers (default: 4)
 - `--scan-dir`             Scan pre-cloned repos in this directory (skips clone)
@@ -49,26 +49,30 @@ Global flags (--token, --gitlab-url, --verbose, --insecure-skip-tls-verify, --ca
 
 ## Scanner Requirements
 
-At least one scanner must be installed:
+For the default scan, install Betterleaks v2 and ensure the binary is on your `PATH`. To install the version bundled in the GoGatoZ images, run
+
+```bash
+go install github.com/betterleaks/betterleaks/v2@v2.0.0-rc.16
+```
+
+Other supported scanners can be selected with `--scanners`.
 
 - **TruffleHog** -- `brew install trufflehog` or `pip install trufflehog`
 - **Gitleaks** -- `brew install gitleaks` or download from GitHub
 - **Titus** -- download from GitHub
 
-Use `--scanners auto` to detect all available tools and run them in parallel.
-
 ## Examples
 
-### Auto-detect scanners, scan all accessible projects
+### Scan local checkouts with Betterleaks
 
 ```bash
-gogatoz secretscan --query "" -o ./scan-results
+gogatoz secretscan --scan-dir ./repos --format json
 ```
 
-### Scan with a specific tool
+### Select multiple scanners
 
 ```bash
-gogatoz secretscan --query "deploy" --scanners trufflehog -o ./scan-results
+gogatoz secretscan --scan-dir ./repos --scanners betterleaks,trufflehog --redact
 ```
 
 ### Retain a full clone
@@ -83,7 +87,7 @@ gogatoz secretscan --query "" --clone-depth 0 -o ./scan-results
 gogatoz secretscan --query "" --no-token --visibility public -o ./scan-results
 ```
 
-### Scan pre-cloned repos (offline mode)
+### Run all installed scanners
 
 ```bash
 gogatoz secretscan --scan-dir /path/to/cloned/repos --scanners auto --redact
@@ -108,7 +112,6 @@ gogatoz secretscan \
 gogatoz secretscan \
   --query "ci runner deploy" \
   --membership \
-  --scanners gitleaks \
   -o ./ci-scan
 ```
 
@@ -119,15 +122,15 @@ gogatoz secretscan \
 | Scans | CI config (`.gitlab-ci.yml`) | Files in the working tree |
 | Finds | CI/CD misconfigurations | Hardcoded secrets in code |
 | Requires clone | No (API only) | Yes (clones repos) |
-| Tools | Built-in rules engine | TruffleHog, Gitleaks, Titus |
+| Tools | Built-in rules engine | Betterleaks by default, optional TruffleHog, Gitleaks, or Titus |
 | Speed | Fast (API-based) | Slower (clones + scans) |
 
 These commands are complementary -- use both for full coverage.
 
 ## Notes
 
-- The `--scanners auto` mode probes your PATH for available tools and runs all that are found.
 - Use `--discard-repos-after-scanning` when disk space is limited. Results are written to stdout/file before repos are removed.
 - The `--clone-depth 0` flag fetches commit history for the retained clone. At every depth, scanners examine files in the current working tree. Files removed in earlier revisions are outside this scan.
-- Gitleaks redacts matched values before returning its report. Rule IDs, file paths and line numbers identify findings for remediation. The CLI writes partial results and exits with an error if any project scan fails.
+- Betterleaks runs in filesystem mode, skips `.git` metadata, and disables provider validation and analysis. Its findings are fully redacted even when `--redact` is omitted. Rule IDs, file paths, and line numbers identify findings for remediation. Gitleaks also redacts matched values before returning its report.
+- The CLI writes partial results and exits with an error if any project scan fails.
 - Respect GitLab rate limits when scanning many projects. Use `--concurrency` and the global rate/retry flags to tune throughput.

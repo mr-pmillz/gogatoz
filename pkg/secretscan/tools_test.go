@@ -271,14 +271,14 @@ func TestParseTitusOutput_noResults(t *testing.T) {
 
 func TestAllScanners(t *testing.T) {
 	scanners := AllScanners()
-	if len(scanners) != 3 {
-		t.Fatalf("AllScanners() returned %d, want 3", len(scanners))
+	if len(scanners) != 4 {
+		t.Fatalf("AllScanners() returned %d, want 4", len(scanners))
 	}
 	names := map[string]bool{}
 	for _, s := range scanners {
 		names[s.Name] = true
 	}
-	for _, want := range []string{"trufflehog", "gitleaks", "titus"} {
+	for _, want := range []string{"betterleaks", "trufflehog", "gitleaks", "titus"} {
 		if !names[want] {
 			t.Errorf("missing scanner %q", want)
 		}

@@ -39,13 +39,13 @@ var secretscanCmd = &cobra.Command{
 	Use:   "secretscan",
 	Short: "Clone GitLab projects and scan for secrets",
 	Long: `Discovers GitLab projects via the API, clones them locally, and scans
-each repository for secrets using external tools (TruffleHog, Gitleaks, Titus).
+each repository's working tree for secrets using Betterleaks by default.
 
 Supports both authenticated scanning (with GITLAB_TOKEN for internal/private
 projects) and unauthenticated scanning (--no-token for public projects only).
 
-At least one scanner tool must be installed on your PATH. Use --scanners to
-select specific tools or leave as "auto" to detect all available scanners.
+Install Betterleaks on your PATH, use --scanners to select specific tools,
+or pass --scanners auto to run all installed scanners.
 
 Results are persisted to the local SQLite database for later querying.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -138,7 +138,7 @@ Results are persisted to the local SQLite database for later querying.`,
 func init() {
 	rootCmd.AddCommand(secretscanCmd)
 	secretscanCmd.Flags().StringVarP(&ssOutputDir, "output-dir", "o", "", "Directory for cloned repos (required unless --scan-dir)")
-	secretscanCmd.Flags().StringVar(&ssScanners, "scanners", "auto", "Scanners to use: trufflehog,gitleaks,titus or auto (default: auto-detect)")
+	secretscanCmd.Flags().StringVar(&ssScanners, "scanners", secretscan.DefaultScanner, "Comma-separated scanners (betterleaks, trufflehog, gitleaks, titus) or auto for all installed scanners")
 	secretscanCmd.Flags().IntVar(&ssConcurrency, "concurrency", 4, "Number of concurrent clone+scan workers")
 	secretscanCmd.Flags().IntVar(&ssCloneDepth, "clone-depth", 1, "Git clone depth (0 fetches full history). Scanners examine the working tree.")
 	secretscanCmd.Flags().BoolVar(&ssDiscardRepos, "discard-repos-after-scanning", false, "Remove each cloned repo after scanning to save disk space")
