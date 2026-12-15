@@ -1,4 +1,4 @@
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS betterleaks
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS betterleaks
 ARG TARGETOS
 ARG TARGETARCH
 ARG BETTERLEAKS_VERSION=v2.0.0-rc.16
@@ -8,7 +8,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH GOPATH=/out/gopath go instal
     github.com/betterleaks/betterleaks/v2@${BETTERLEAKS_VERSION}
 RUN mkdir -p /out/tools && if [ -x /out/gopath/bin/betterleaks ]; then cp /out/gopath/bin/betterleaks /out/tools/; else cp /out/gopath/bin/${TARGETOS}_${TARGETARCH}/betterleaks /out/tools/; fi
 
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS trufflehog
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS trufflehog
 ARG TARGETOS
 ARG TARGETARCH
 ARG TRUFFLEHOG_COMMIT=4ef51f69ca6347aaa76a5e64a87eac9c0c909f71
@@ -20,7 +20,7 @@ RUN git init /src/trufflehog && \
     test "$(git -C /src/trufflehog rev-parse HEAD)" = "$TRUFFLEHOG_COMMIT"
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go -C /src/trufflehog build -trimpath -ldflags="-s -w" -o /out/trufflehog .
 
-FROM alpine:3.24@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 ARG TARGETOS
 ARG TARGETARCH
 
